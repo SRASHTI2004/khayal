@@ -14,7 +14,7 @@ Built for the **India Runs on Voice** hackathon, **Khayal** helps older adults i
 
 Medicine setup never fills in missing strength, dose, exact time, or food instructions. Say all details, review the spoken summary, then confirm with Haan/Yes. Manual entry also requires these details and an explicit stock count. Alerts are written to the in-app Family Outbox and create `wa.me` links; Khayal never sends WhatsApp messages.
 
-The server checks reminders every 15 seconds, including while no one has the UI open. If a dose remains unconfirmed, the missed-dose alert is persisted to the Family Outbox. Spoken reminders and chimes play in the browser while the app is open; this web app does not register browser push notifications. Schedule and audit timestamps use India Standard Time.
+While the service is running, the server checks reminders every 15 seconds, including while no one has the UI open. If a dose remains unconfirmed, the missed-dose alert is persisted to the Family Outbox. Spoken reminders and chimes play in the browser while the app is open; this web app does not register browser push notifications. Schedule and audit timestamps use India Standard Time.
 
 ## Quick Start
 
@@ -40,9 +40,9 @@ python -m pytest -v backend/tests
 
 ## Render Deployment
 
-The root `render.yaml` defines a Docker web service, health check at `/api/health`, `PORT=3000`, and a 1 GB persistent disk mounted at `/data` for `/data/khayal.db`. Create the service from the repository using Render's Blueprint flow and review the Blueprint before applying it. The configured Starter web service and persistent disk are paid Render infrastructure; the disk is required because Render's default filesystem is ephemeral. Keep one service instance because SQLite and the attached disk are single-instance storage.
+The root `render.yaml` defines a Docker web service on Render's Free plan, with health check at `/api/health`, `PORT=3000`, and SQLite at `/tmp/khayal/khayal.db`. No persistent disk or secret key is required. Free web services have an ephemeral filesystem: medicine, schedule, and outbox data resets after a restart, spin-down, or redeploy. The **Try with Demo Data** button reloads the Kamla sample profile and medicines whenever you want to restore the demo. Render Free services can spin down after 15 idle minutes, and the reminder worker runs only while the service is up. Use this setup for demos and testing, not durable medication records. [Render free service limitations](https://render.com/docs/free).
 
-Set `GEMINI_API_KEY` in Render's environment settings only if optional Gemini parsing is wanted. Do not upload or commit `.env`; `.env.example` contains no secret. After deployment, verify `/api/health`, the home page, and that data remains after a redeploy. The app's in-process scheduler runs with the web process, so keep the paid service running. No external WhatsApp provider is configured or contacted.
+Set `GEMINI_API_KEY` in Render's environment settings only if optional Gemini parsing is wanted; the app starts without it using the rule-based parser. Do not upload or commit `.env`; `.env.example` contains no secret. After deployment, verify `/api/health` and the home page. No external WhatsApp provider is configured or contacted.
 
 ## Verification Notes
 
