@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: khayal
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/health
+    envVars:
+      - key: PORT
+        value: "3000"
+      - key: KHAYAL_DB_PATH
+        value: /data/khayal.db
+    disk:
+      name: khayal-data
+      mountPath: /data
+      sizeGB: 1

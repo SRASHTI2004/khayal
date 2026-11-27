@@ -241,7 +241,7 @@ def create_medicine(payload: MedicineIn, db: Session = Depends(get_db)):
         strength=payload.strength.strip(),
         dose=payload.dose,
         dose_unit=payload.dose_unit.strip() or "tablet",
-        times_json=json.dumps(payload.times or ["08:00"]),
+        times_json=json.dumps(payload.times),
         food_instruction=payload.food_instruction.strip() or "after breakfast",
         stock_count=payload.stock_count,
         photo=payload.photo,
@@ -794,7 +794,36 @@ def process_voice(payload: VoiceInputIn, db: Session = Depends(get_db)):
         )
         return VoiceResponseOut(intent="medicine_not_found", reply_text=msg, reply_lang=lang, spoken_text=msg)
 
-    # 9. Setup new medicine (Step 1) -> NEVER save without clear yes; ask strip photo
+    # 9. Setup new medicine (Step 1) -> never infer missing regimen details.
+    if parsed.intent == "setup_incomplete":
+        missing = parsed.missing_setup_fields
+        if parsed.medicine_query:
+            msg = (
+                f"I heard {parsed.medicine_query}, but still need its {', '.join(missing)}. "
+                "Please repeat the medicine name, strength, number of tablets per dose, exact time, "
+                "and whether to take it before or after food. Nothing has been saved."
+                if lang == "en"
+                else f"Maine {parsed.medicine_query} suna, lekin {', '.join(missing)} ki jaankari chahiye. "
+                "Dawai ka naam, strength, har baar kitni goli, exact samay aur khane se pehle ya baad batayein. "
+                "Abhi kuch save nahi hua hai."
+            )
+        else:
+            msg = (
+                "I could not verify every medicine detail from the transcript. Please clearly say the name, "
+                "strength, dose, exact time, and food instruction. Nothing has been saved."
+                if lang == "en"
+                else "Dawai ki sabhi jaankari saaf nahi mili. Naam, strength, dose, exact samay aur khane ka nirdesh batayein. "
+                "Abhi kuch save nahi hua hai."
+            )
+        return VoiceResponseOut(
+            intent="setup_incomplete",
+            reply_text=msg,
+            reply_lang=lang,
+            spoken_text=msg,
+            extra={"missing_fields": missing},
+        )
+
+    # 10. Complete setup requires a clear yes and requests a strip photo.
     if parsed.intent == "setup_medicine" and parsed.medicine_query:
         draft = {
             "name": parsed.medicine_query,

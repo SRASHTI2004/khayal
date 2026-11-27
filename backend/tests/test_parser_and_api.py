@@ -8,16 +8,43 @@ from fastapi.testclient import TestClient
 
 from backend.app.database import create_tables, init_engine
 from backend.app.main import create_app
-from backend.app.parser import parse_with_rules
+from backend.app.parser import ParsedVoiceIntent, parse_voice_utterance, parse_with_rules
 
 
 def test_rule_parser_setup_hindi_hinglish():
-    res = parse_with_rules("Telma forty, subah nashte ke baad, roz", confidence=0.92)
+    res = parse_with_rules("Telma 40, one tablet at 8:00, after breakfast, daily", confidence=0.92)
     assert res.intent == "setup_medicine"
     assert res.medicine_query == "Telma"
     assert res.strength == "40"
     assert res.times == ["08:00"]
     assert res.food_instruction == "after breakfast"
+    assert res.dose == 1
+
+
+def test_rule_parser_does_not_guess_missing_setup_details():
+    res = parse_with_rules("Telma forty, subah nashte ke baad, roz", confidence=0.92)
+    assert res.intent == "setup_incomplete"
+    assert set(res.missing_setup_fields) == {"dose", "exact time"}
+
+
+def test_gemini_cannot_fill_missing_regimen_details(monkeypatch):
+    from backend.app import parser
+
+    monkeypatch.setattr(
+        parser,
+        "parse_with_gemini_if_available",
+        lambda **_: ParsedVoiceIntent(
+            intent="setup_medicine",
+            medicine_query="Dolo",
+            strength="650",
+            dose=1,
+            times=["08:00"],
+            food_instruction="after breakfast",
+        ),
+    )
+    res = parse_voice_utterance("Add the new medicine", 0.95, [])
+    assert res.intent == "setup_incomplete"
+    assert set(res.missing_setup_fields) == {"name", "strength", "dose", "exact time", "food instruction"}
 
 
 def test_rule_parser_noise_low_confidence_never_guesses():
@@ -68,13 +95,16 @@ def test_api_end_to_end_works_with_no_gemini_key(tmp_path, monkeypatch):
     # Setup new medicine -> requires clear yes before saving
     v1 = client.post(
         "/api/voice/process",
-        json={"transcript": "Dolo 650, raat nau baje, khane ke baad, roz", "confidence": 0.92},
+        json={"transcript": "Dolo 650, one tablet raat 9 baje, khane ke baad, roz", "confidence": 0.92},
     ).json()
     assert v1["needs_confirmation"] is True
     assert v1["ask_strip_photo"] is True
     assert v1["pending_setup"]["name"] == "Dolo"
     # Not saved yet!
     assert len(client.get("/api/medicines").json()) == 4
+
+    invalid_manual_create = client.post("/api/medicines", json={"name": "Unknown"})
+    assert invalid_manual_create.status_code == 422
 
     # Confirm with haan -> now saved
     v2 = client.post(
@@ -83,6 +113,33 @@ def test_api_end_to_end_works_with_no_gemini_key(tmp_path, monkeypatch):
     ).json()
     assert v2["intent"] == "medicine_saved"
     assert len(client.get("/api/medicines").json()) == 5
+
+    client.post(
+        "/api/medicines",
+        json={
+            "name": "Telsar",
+            "strength": "40",
+            "dose": 1,
+            "times": ["08:00"],
+            "food_instruction": "after breakfast",
+            "stock_count": 10,
+        },
+    )
+    ambiguous = client.post(
+        "/api/voice/process",
+        json={"transcript": "Tel le li", "confidence": 0.92},
+    ).json()
+    assert ambiguous["intent"] == "disambiguate_medicine"
+    assert set(ambiguous["candidates"]) == {"Telma", "Telsar"}
+
+    incomplete = client.post(
+        "/api/voice/process",
+        json={"transcript": "Aspirin 75, subah, roz", "confidence": 0.92},
+    ).json()
+    assert incomplete["intent"] == "setup_incomplete"
+    assert incomplete["pending_setup"] is None
+    assert "save nahi hua" in incomplete["reply_text"]
+    assert len(client.get("/api/medicines").json()) == 6
 
     # Hinglish BP wali tablet le li -> matches Telma and decrements stock
     v3 = client.post(

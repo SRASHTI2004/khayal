@@ -1,0 +1,252 @@
+:root {
+  --bg: #fdfaf3;
+  --surface: #ffffff;
+  --surface-warm: #f6efe0;
+  --ink: #111827;
+  --ink-muted: #374151;
+  --primary: #0f5c54;
+  --primary-hover: #0a4640;
+  --primary-soft: #e6f4f1;
+  --accent: #b45309;
+  --accent-soft: #fef3c7;
+  --success: #15803d;
+  --success-soft: #dcfce7;
+  --danger: #b91c1c;
+  --danger-soft: #fee2e2;
+  --border: #d1d5db;
+  --shadow: 0 6px 20px rgba(17, 24, 39, 0.08);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg);
+  color: var(--ink);
+  font-family: "Plus Jakarta Sans", "Noto Sans Devanagari", system-ui, -apple-system, sans-serif;
+  font-size: 18px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+a:focus-visible {
+  outline: 4px solid #f59e0b;
+  outline-offset: 2px;
+}
+
+.app-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 96px;
+}
+
+.container {
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 16px;
+}
+
+.card {
+  background: var(--surface);
+  border: 2px solid var(--border);
+  border-radius: 20px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 54px;
+  padding: 12px 18px;
+  border-radius: 16px;
+  border: 2px solid transparent;
+  font-size: 1.05rem;
+  font-weight: 700;
+  text-decoration: none;
+  transition: transform 0.12s ease, background-color 0.15s ease;
+}
+
+.btn:active {
+  transform: scale(0.98);
+}
+
+.btn-primary {
+  background: var(--primary);
+  color: #ffffff;
+}
+
+.btn-primary:hover {
+  background: var(--primary-hover);
+}
+
+.btn-success {
+  background: var(--success);
+  color: #ffffff;
+}
+
+.btn-amber {
+  background: #d97706;
+  color: #ffffff;
+}
+
+.btn-danger {
+  background: var(--danger);
+  color: #ffffff;
+}
+
+.btn-outline {
+  background: #ffffff;
+  color: var(--ink);
+  border-color: var(--ink);
+}
+
+.btn-soft {
+  background: var(--surface-warm);
+  color: var(--ink);
+  border-color: var(--border);
+}
+
+.bilingual-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1.2;
+  text-align: center;
+}
+
+.bilingual-hi {
+  font-size: 1.08em;
+  font-weight: 800;
+}
+
+.bilingual-en {
+  font-size: 0.85em;
+  font-weight: 600;
+  opacity: 0.92;
+}
+
+.mic-ring {
+  width: 184px;
+  height: 184px;
+  border-radius: 999px;
+  border: 6px solid #0a4640;
+  background: radial-gradient(circle at 30% 30%, #147a6f, #0f5c54);
+  color: #ffffff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  box-shadow: 0 14px 34px rgba(15, 92, 84, 0.35);
+  transition: transform 0.15s ease, box-shadow 0.2s ease;
+}
+
+.mic-ring.listening {
+  background: radial-gradient(circle at 30% 30%, #dc2626, #991b1b);
+  border-color: #7f1d1d;
+  animation: pulse-mic 1.2s infinite;
+}
+
+@keyframes pulse-mic {
+  0% {
+    box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.5);
+  }
+  70% {
+    box-shadow: 0 0 0 24px rgba(220, 38, 38, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(220, 38, 38, 0);
+  }
+}
+
+.bottom-nav {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  background: #ffffff;
+  border-top: 3px solid var(--ink);
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  z-index: 40;
+  padding: 4px 4px 8px;
+}
+
+.nav-item {
+  background: transparent;
+  border: none;
+  border-radius: 12px;
+  padding: 6px 2px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  color: var(--ink-muted);
+  font-weight: 700;
+}
+
+.nav-item.active {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 0.85rem;
+  font-weight: 800;
+  border: 1.5px solid transparent;
+}
+
+.badge-due {
+  background: var(--accent-soft);
+  color: #78350f;
+  border-color: #d97706;
+}
+
+.badge-taken {
+  background: var(--success-soft);
+  color: #14532d;
+  border-color: #15803d;
+}
+
+.badge-missed {
+  background: var(--danger-soft);
+  color: #7f1d1d;
+  border-color: #b91c1c;
+}
+
+.badge-pending {
+  background: #f3f4f6;
+  color: #1f2937;
+  border-color: #9ca3af;
+}
+
+@media (min-width: 768px) {
+  .desktop-grid-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+  }
+}

@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from .alerts import create_missed_dose_alert, create_refill_alert
 from .inventory import decrement_stock_for_taken_dose, parse_times
 from .models import AuditLog, DoseEvent, Medicine, UserProfile
+from .timeutils import india_now_naive
 
 REMINDER_REPEAT_MINUTES = 15
 MAX_REMINDER_ATTEMPTS = 3
@@ -25,7 +26,7 @@ def get_effective_now(db: Session, override_now: datetime | None = None) -> date
             return datetime.fromisoformat(profile.demo_time_iso).replace(tzinfo=None)
         except ValueError:
             pass
-    return datetime.now().replace(microsecond=0)
+    return india_now_naive()
 
 
 def ensure_daily_schedule(

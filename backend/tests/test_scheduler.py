@@ -8,7 +8,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from backend.app.database import Base
-from backend.app.models import FamilyContact, FamilyOutbox, Medicine, UserProfile
+from backend.app import main as app_main
+from backend.app.models import DoseEvent, FamilyContact, FamilyOutbox, Medicine, UserProfile
 from backend.app.scheduler import (
     ensure_daily_schedule,
     evaluate_reminders,
@@ -113,3 +114,15 @@ def test_skip_nahi_leni_records_skipped(db_session):
     ev = skip_dose(db_session, events[0], now=t0, words_heard="nahi leni")
     assert ev.status == "skipped"
     assert ev.words_heard == "nahi leni"
+
+
+def test_background_scheduler_tick_advances_due_events(db_session, monkeypatch):
+    now = datetime(2026, 11, 27, 8, 0, 0)
+    ensure_daily_schedule(db_session, target_date=now.date(), now=now - timedelta(minutes=10))
+    monkeypatch.setattr(app_main, "get_engine", lambda: db_session.get_bind())
+
+    app_main.run_scheduler_tick(now)
+
+    db_session.expire_all()
+    event = db_session.query(DoseEvent).one()
+    assert event.status == "due"

@@ -1,0 +1,16 @@
+services:
+  khayal:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      - PORT=3000
+      - KHAYAL_DB_PATH=/data/khayal.db
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+    volumes:
+      - khayal_data:/data
+
+volumes:
+  khayal_data:

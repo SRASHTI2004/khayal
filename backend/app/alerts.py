@@ -8,6 +8,7 @@ from urllib.parse import quote
 from sqlalchemy.orm import Session
 
 from .models import AuditLog, DoseEvent, FamilyContact, FamilyOutbox, Medicine, UserProfile
+from .timeutils import india_now_naive
 
 
 def build_wa_link(phone: str, message: str) -> str:
@@ -48,7 +49,7 @@ def create_outbox_message(
     """Persist a WhatsApp-style alert to FamilyOutbox and log it in AuditLog."""
     recipient_name, recipient_phone = get_primary_contact(db)
     wa_link = build_wa_link(recipient_phone, message)
-    ts = now or datetime.now()
+    ts = now or india_now_naive()
 
     entry = FamilyOutbox(
         recipient_name=recipient_name,
@@ -100,7 +101,7 @@ def create_refill_alert(
     now: datetime | None = None,
 ) -> FamilyOutbox:
     """Create a refill alert when stock falls below 5 days (deduped for today)."""
-    ts = now or datetime.now()
+    ts = now or india_now_naive()
     today_prefix = ts.strftime("%Y-%m-%d")
     existing_today = (
         db.query(FamilyOutbox)

@@ -102,6 +102,7 @@ class ParsedVoiceIntent:
     target_language: str | None = None
     detected_user_lang: str = "hi"
     used_gemini: bool = False
+    missing_setup_fields: list[str] = field(default_factory=list)
 
 
 def detect_utterance_language(text: str) -> str:
@@ -331,6 +332,40 @@ def parse_with_rules(
     if sum(1 for c in setup_cues if c in low) >= 1 and not any(q in low for q in ["?", "kaun", "what", "which", "whether"]):
         med_name, strength, dose, times, food = _extract_setup_fields(text)
         if med_name:
+            explicit_food = any(
+                cue in low
+                for cue in (
+                    "khali pet", "empty stomach", "nashte se pehle", "before breakfast",
+                    "khane se pehle", "before meal", "before food", "before dinner", "before lunch",
+                    "nashte ke baad", "after breakfast", "nashta ke baad", "sone se pehle",
+                    "bedtime", "raat ko khane ke baad", "after dinner", "khane ke baad",
+                    "after meals", "after food",
+                )
+            )
+            replaced = _replace_number_words(low)
+            explicit_time = bool(
+                re.search(r"\b\d{1,2}:\d{2}\b", replaced)
+                or re.search(r"\b(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|ek|do|teen|chaar|paanch|chhe|saat|aath|nau|das|gyarah|barah)\s*(?:am|pm|baje)\b", replaced)
+            )
+            explicit_dose = bool(
+                re.search(r"\b(?:\d+|one|two|three|four|five|six|ek|do|teen|chaar|paanch|chhe|saat)\s*(?:goli|goliya|goliyan|tablet|tablets|pill|pills)\b", replaced)
+            )
+            missing = []
+            if not strength:
+                missing.append("strength")
+            if not explicit_dose:
+                missing.append("dose")
+            if not explicit_time:
+                missing.append("exact time")
+            if not explicit_food:
+                missing.append("food instruction")
+            if missing:
+                return ParsedVoiceIntent(
+                    intent="setup_incomplete",
+                    medicine_query=med_name,
+                    missing_setup_fields=missing,
+                    detected_user_lang=user_lang,
+                )
             return ParsedVoiceIntent(
                 intent="setup_medicine",
                 medicine_query=med_name,
@@ -428,6 +463,15 @@ def parse_voice_utterance(
         saved_medicine_names=saved_medicine_names,
         has_active_reminder=has_active_reminder,
     )
+    if gemini_res is not None and gemini_res.intent == "setup_medicine":
+        # Gemini may normalize phrasing, but it must not supply regimen values
+        # that were absent from the user's own words.
+        return ParsedVoiceIntent(
+            intent="setup_incomplete",
+            medicine_query="",
+            missing_setup_fields=["name", "strength", "dose", "exact time", "food instruction"],
+            detected_user_lang=rule_res.detected_user_lang,
+        )
     if gemini_res is not None and gemini_res.intent != "unknown":
         return gemini_res
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 LanguageCode = Literal["hi", "en", "hinglish"]
@@ -41,14 +41,38 @@ class FamilyContactOut(FamilyContactIn):
 
 class MedicineIn(BaseModel):
     name: str = Field(..., min_length=1)
-    strength: str = ""
-    dose: int = Field(default=1, ge=1, le=10)
+    strength: str = Field(..., min_length=1)
+    dose: int = Field(..., ge=1, le=10)
     dose_unit: str = "tablet"
-    times: list[str] = Field(default_factory=lambda: ["08:00"])
-    food_instruction: str = "after breakfast"
-    stock_count: int = Field(default=15, ge=0)
+    times: list[str] = Field(..., min_length=1)
+    food_instruction: str = Field(..., min_length=1)
+    stock_count: int = Field(..., ge=0)
     photo: Optional[str] = None
     aliases: str = ""
+
+    @field_validator("name", "strength", "food_instruction")
+    @classmethod
+    def require_nonblank_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("This field cannot be blank")
+        return value.strip()
+
+    @field_validator("times")
+    @classmethod
+    def require_exact_times(cls, value: list[str]) -> list[str]:
+        if not value or any(
+            len(time) != 5
+            or time[2] != ":"
+            or not time[:2].isdigit()
+            or not time[3:].isdigit()
+            or int(time[:2]) > 23
+            or int(time[3:]) > 59
+            for time in value
+        ):
+            raise ValueError("Times must use 24-hour HH:MM format")
+        if len(set(value)) != len(value):
+            raise ValueError("Schedule times must be unique")
+        return value
 
 
 class MedicineUpdate(BaseModel):
@@ -62,6 +86,13 @@ class MedicineUpdate(BaseModel):
     photo: Optional[str] = None
     aliases: Optional[str] = None
     active: Optional[bool] = None
+
+    @field_validator("times")
+    @classmethod
+    def validate_exact_times(cls, value: Optional[list[str]]) -> Optional[list[str]]:
+        if value is None:
+            return value
+        return MedicineIn.require_exact_times(value)
 
 
 class MedicineOut(BaseModel):

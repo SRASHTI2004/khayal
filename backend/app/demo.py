@@ -15,6 +15,7 @@ from .models import (
     UserProfile,
 )
 from .scheduler import ensure_daily_schedule
+from .timeutils import india_now_naive
 
 
 def load_kamla_demo_data(db: Session, now: datetime | None = None) -> dict:
@@ -22,7 +23,7 @@ def load_kamla_demo_data(db: Session, now: datetime | None = None) -> dict:
     Reset database to clean demo state for Kamla (72) with 4 medicines and her son Rahul.
     Also seeds yesterday's night dose so 'Was last night's tablet taken?' works immediately.
     """
-    ref_now = (now or datetime.now()).replace(microsecond=0)
+    ref_now = now or india_now_naive()
     today = ref_now.date()
     yesterday = today - timedelta(days=1)
 
