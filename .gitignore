@@ -11,3 +11,4 @@ frontend/playwright-report/
 *.db-shm
 *.db-wal
 data/
+screenshots/
