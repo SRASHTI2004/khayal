@@ -23,6 +23,13 @@ A fresh local clone with an empty Gemini key and no `.env`, prebuilt frontend or
 
 All 25 backend tests passed inside the final image. All five Playwright tests passed against the running Compose service in Chrome. Each of the five screens passed the automated WCAG A/AA checks at both 390px and 1440px. The mobile checks found no visible text smaller than 24px, undersized tap targets or horizontal page overflow. No external page asset requests were observed. Speech recognition events were simulated and the strip image was supplied as a file.
 
+## Hackathon submission checks
+
+- Primary orange buttons and the microphone now use `#C2410C` with white text. The contrast ratio is **5.18:1**, above the WCAG AA minimum of 4.5:1 for normal text.
+- All five screens passed Chrome checks at 320px, 390px and 1440px. Checks covered bilingual navigation names, active tabs, 56px targets, text overflow and automated WCAG A/AA findings. Visible text in the tested mobile states measured at least 24px. At 365px and below, the navigation uses two rows to keep Hindi and English labels inside their buttons.
+- The frontend production build passed. All 6 Playwright tests passed, including dose actions, reminders, stock, contacts, strip upload, retry, offline commands, simulated speech recognition and the India clock. All 25 backend tests passed with one upstream Starlette deprecation warning.
+- `ui-redesign` was already included in `main` at `61dfbfc`. Physical microphone recognition, audible playback, physical camera capture and Render deployment were outside this verification run.
+
 ## Verification commands
 
 ```bash

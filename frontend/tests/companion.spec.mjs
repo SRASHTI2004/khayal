@@ -14,11 +14,22 @@ async function layout(page, mobile) {
     for (const el of document.querySelectorAll("body *")) {
       const rect = el.getBoundingClientRect();
       if (!rect.width || !rect.height || el.closest("svg") || !el.checkVisibility()) continue;
-      const hasText = [...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim());
+      const textNodes = [...el.childNodes].filter(n => n.nodeType === 3 && n.textContent.trim());
+      const hasText = textNodes.length > 0;
       if (mobile && (hasText || el.matches("input,select")) && parseFloat(getComputedStyle(el).fontSize)<24) {
         issues.push("small text: "+el.textContent.slice(0,45));
       }
       if (el.matches("button,summary,a,input:not([type=file]),select") && (rect.width < 55.99 || rect.height < 55.99)) issues.push("small target: "+el.textContent.trim());
+      for (const node of textNodes) {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const nav = el.closest(".nav-item")?.getBoundingClientRect();
+        const left = nav?.left ?? 0;
+        const right = nav?.right ?? innerWidth;
+        if ([...range.getClientRects()].some(line => line.left < left - 1 || line.right > right + 1)) {
+          issues.push("text outside viewport: " + node.textContent.trim());
+        }
+      }
     }
     return issues;
   }, mobile);
@@ -33,19 +44,25 @@ async function demo(page) {
   await expect(page.getByText("Suprabhat, Kamla ji")).toBeVisible();
   await page.getByRole("button",{name:/Demo tools/}).click();
 }
-for (const width of [390,1440]) {
+for (const width of [320,390,1440]) {
   test("all five screens at "+width+"px", async ({page}, info) => {
     const errors = [], external = [];
     page.on("pageerror", error => errors.push(error.message));
     page.on("request", req => { if (/^https?:/.test(req.url()) && new URL(req.url()).origin !== new URL(info.project.use.baseURL).origin) external.push(req.url()); });
-    await page.setViewportSize({width,height:width===390?844:1000});
+    const mobile = width < 768;
+    await page.setViewportSize({width,height:mobile?844:1000});
     await page.goto("/");
     await demo(page);
     await expect(page.getByText("Demo clock on")).toBeVisible();
     await expect(page.locator("header time")).toContainText("07:59");
+    const primary = page.getByRole("button", {name:/Tap to speak/});
+    await expect(primary).toHaveCSS("background-color", "rgb(194, 65, 12)");
+    await expect(primary).toHaveCSS("color", "rgb(255, 255, 255)");
     for (const tab of ["Home","Today","Schedule","Family","Summary"]) {
-      await page.getByRole("navigation").getByRole("button",{name:new RegExp(tab)}).click();
-      await layout(page,width===390);
+      const navButton = page.getByRole("navigation").getByRole("button",{name:new RegExp(`[\\u0900-\\u097F].*${tab}`)});
+      await navButton.click();
+      await expect(navButton).toHaveAttribute("aria-current", "page");
+      await layout(page,mobile);
       if(tab==="Family") await expect(page.locator(".message-bubble")).toContainText("Metformin 500 has only 8");
       if(tab==="Summary") {
         await expect(page.locator(".day-strip>div")).toHaveCount(7);
