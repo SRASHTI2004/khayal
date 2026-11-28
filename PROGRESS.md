@@ -7,7 +7,7 @@
 - Explicit setup review and Haan/Yes confirmation; missing strength, dose, exact time, or food instructions stop setup without saving. Manual medicine entry requires all regimen fields, valid exact times, and stock.
 - Dose schedule creation, background reminder processing every 15 seconds, louder repeat, up to three 15-minute repeats, delayed family outbox alert, stock decrement/refill alerts, weekly summary, and audit records.
 - India Standard Time schedule timestamps, React screens and action wiring, speech APIs, camera/photo UI, and demo data/clock.
-- Docker Compose and Render Blueprint configuration with `/api/health` and persistent `/data` storage.
+- Docker Compose uses a named volume at `/data`. The free Render Blueprint uses ephemeral SQLite and checks `/api/health`.
 
 ## Redesign and regression coverage
 
@@ -29,6 +29,24 @@ All 25 backend tests passed inside the final image. All five Playwright tests pa
 - All five screens passed Chrome checks at 320px, 390px and 1440px. Checks covered bilingual navigation names, active tabs, 56px targets, text overflow and automated WCAG A/AA findings. Visible text in the tested mobile states measured at least 24px. At 365px and below, the navigation uses two rows to keep Hindi and English labels inside their buttons.
 - The frontend production build passed. All 6 Playwright tests passed, including dose actions, reminders, stock, contacts, strip upload, retry, offline commands, simulated speech recognition and the India clock. All 25 backend tests passed with one upstream Starlette deprecation warning.
 - `ui-redesign` was already included in `main` at `61dfbfc`. Physical microphone recognition, audible playback, physical camera capture and Render deployment were outside this verification run.
+
+## Round 2 release verification on 28 November 2026
+
+The release application at `ed16d7d` keeps the existing UI and tightens the voice workflow. The parser rejects invalid or ambiguous setup times, preserves explicit dayparts, and requires an unambiguous approval. An unknown medicine name or negated response leaves the active dose unchanged. Spoken dose actions target due or snoozed doses. The strip photo is presented as an attachment, and the Family Outbox describes stored drafts.
+
+| Result | Command and evidence |
+| --- | --- |
+| PASS | `python -m pytest -q backend/tests` ran 27 tests. One upstream Starlette deprecation warning. |
+| PASS | `git push origin main` and anonymous HTTPS clone verified the public `ed16d7d` checkout. A history scan using `git grep -l -I -E` over all reachable revisions found no matches for common private-key, API-token, JWT, or embedded URL credential formats. The sensitive-filename history check found only the empty-key `.env.example`. |
+| PASS | `docker compose config --quiet` and `docker compose up --build -d` in a separate public clone with no `.env`, Gemini key, frontend build or node modules in the checkout. Docker reused cached dependency layers and rebuilt the frontend. Port 3000 returned the Khayal HTML and built JavaScript. `GET /api/health` returned `{"status":"ok","ai_enabled":false}`. |
+| PASS | HTTP smoke checks against the running release verified draft readback, cancellation, explicit Hindi confirmation, missed-dose and refill drafts, advice refusal and its optional family draft. Invalid time, low confidence, mixed replies, negation and an unknown medicine left records unchanged. Demo Clock exercised the louder repeat, three further reminders, escalation, duplicate-alert protection and return to live time. |
+| PASS | `docker compose restart` preserved the missed-dose and medical-question drafts in the local SQLite volume. |
+| PASS | `npm --prefix frontend test` with `KHAYAL_TEST_COMPOSE=1` and `KHAYAL_BROWSER_CHANNEL=chrome` passed the TypeScript/Vite build and all six Playwright cases against port 3000. Speech events were simulated and the strip image was supplied as a file. |
+| PASS | A separate Chrome run used simulated speech to confirm and save Dolo, then exercised the actual timed demo controls. The browser reached the Telma draft in Family Outbox in 40.5 seconds. |
+| PASS | Local YAML assertions verified one Free Docker web service, `/api/health`, port 3000, temporary SQLite and no attached disk. |
+| NOT RUN | Physical microphone, audible playback, physical camera, WhatsApp delivery and live Render deployment. Free Render loses its SQLite records on spin-down, restart or redeploy. The Compose volume retained data in the local restart test. |
+
+Confirm the controlling deadline and round rules on the organizer dashboard, rehearse on the recording device, and record and check the video before submitting. See [HACKATHON.md](HACKATHON.md) for the timed demo and checklist.
 
 ## Verification commands
 
