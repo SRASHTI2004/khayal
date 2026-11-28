@@ -1,65 +1,27 @@
-import React from "react";
-import { BarChart3, Calendar, HeartHandshake, Home, Pill } from "lucide-react";
+import { Home, Pill, CalendarDays, HeartHandshake, ChartNoAxesColumn } from "lucide-react";
 import type { TabId } from "../types";
 
-interface BottomNavProps {
-  activeTab: TabId;
-  onSelect: (tab: TabId) => void;
-  dueCount: number;
-  outboxCount: number;
+const items = [
+  {id:"home", hi:"घर", en:"Home", icon:Home},
+  {id:"today", hi:"आज", en:"Today", icon:Pill},
+  {id:"schedule", hi:"दवा", en:"Schedule", short:"Meds", icon:CalendarDays},
+  {id:"family", hi:"परिवार", en:"Family", icon:HeartHandshake},
+  {id:"summary", hi:"सप्ताह", en:"Summary", short:"Week", icon:ChartNoAxesColumn},
+] as const;
+
+export function BottomNav({activeTab,onSelect,dueCount,outboxCount}: {
+  activeTab: TabId; onSelect: (tab: TabId) => void; dueCount: number; outboxCount: number;
+}) {
+  return <nav className="bottom-nav" aria-label="मुख्य मेनू • Main navigation"><div className="nav-inner">
+    {items.map(item => {
+      const {id, hi, en, icon: Icon} = item;
+      const count = id === "today" ? dueCount : id === "family" ? outboxCount : 0;
+      return <button key={id} className="nav-item" aria-current={activeTab === id ? "page" : undefined}
+        aria-label={`${hi} • ${en}${count ? " (" + count + ")" : ""}`} onClick={() => {onSelect(id); window.scrollTo(0,0);}}>
+        <span className="nav-icon"><Icon />{count > 0 && <b>{count}</b>}</span>
+        <span>{hi}</span><span className="nav-long">{en}</span>
+        <span className="nav-short">{"short" in item ? item.short : en}</span>
+      </button>;
+    })}
+  </div></nav>;
 }
-
-export const BottomNav: React.FC<BottomNavProps> = ({
-  activeTab,
-  onSelect,
-  dueCount,
-  outboxCount,
-}) => {
-  const items: Array<{ id: TabId; hi: string; en: string; icon: React.ReactNode; badge?: number }> = [
-    { id: "home", hi: "होम", en: "Home", icon: <Home size={24} /> },
-    { id: "today", hi: "आज", en: "Today", icon: <Pill size={24} />, badge: dueCount || undefined },
-    { id: "schedule", hi: "दवाइयाँ", en: "Schedule", icon: <Calendar size={24} /> },
-    { id: "family", hi: "परिवार", en: "Family", icon: <HeartHandshake size={24} />, badge: outboxCount || undefined },
-    { id: "summary", hi: "सारांश", en: "Summary", icon: <BarChart3 size={24} /> },
-  ];
-
-  return (
-    <nav className="bottom-nav" aria-label="Main Navigation">
-      {items.map((item) => {
-        const isActive = activeTab === item.id;
-        return (
-          <button
-            key={item.id}
-            type="button"
-            className={`nav-item ${isActive ? "active" : ""}`}
-            onClick={() => onSelect(item.id)}
-            aria-current={isActive ? "page" : undefined}
-          >
-            <div style={{ position: "relative" }}>
-              {item.icon}
-              {item.badge ? (
-                <span
-                  style={{
-                    position: "absolute",
-                    top: -6,
-                    right: -12,
-                    background: "#b91c1c",
-                    color: "#fff",
-                    borderRadius: 999,
-                    fontSize: "0.7rem",
-                    fontWeight: 800,
-                    padding: "1px 6px",
-                  }}
-                >
-                  {item.badge}
-                </span>
-              ) : null}
-            </div>
-            <span style={{ fontSize: "0.78rem", lineHeight: 1.1 }}>{item.hi}</span>
-            <span style={{ fontSize: "0.7rem", fontWeight: 600 }}>{item.en}</span>
-          </button>
-        );
-      })}
-    </nav>
-  );
-};

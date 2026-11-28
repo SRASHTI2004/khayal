@@ -33,6 +33,9 @@ export function App() {
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [summary, setSummary] = useState<WeeklySummary | null>(null);
 
+  const [error, setError] = useState("");
+  const [confidence, setConfidence] = useState<number | null>(null);
+  const reportError = () => setError("जानकारी अपडेट नहीं हुई • Could not update Khayal. Check the connection and retry.");
   const [listening, setListening] = useState(false);
   const stopListeningRef = useRef<(() => void) | null>(null);
   const [lastHeard, setLastHeard] = useState("");
@@ -80,6 +83,7 @@ export function App() {
       api.getAuditLog(),
       api.getWeeklySummary(),
     ]);
+    setError("");
     setProfile(prof);
     setEffectiveNow(today.effective_now);
     setTodayEvents(today.events);
@@ -91,7 +95,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    refreshAll().catch(console.error);
+    refreshAll().catch(reportError);
     return () => clearDemoTimers();
   }, [refreshAll, clearDemoTimers]);
 
@@ -142,6 +146,7 @@ export function App() {
         return;
       }
       setLastHeard(transcript);
+      setConfidence(confidence);
       const res = await api.processVoice({
         transcript,
         confidence,
@@ -170,12 +175,14 @@ export function App() {
       return;
     }
     setListening(true);
+    setLastHeard("");
+    setConfidence(null);
     const lang = profile?.preferred_language || "hi";
     stopListeningRef.current = startVoiceCapture(
       lang,
       (transcript, confidence) => {
         setListening(false);
-        handleVoiceTranscript(transcript, confidence).catch(console.error);
+        handleVoiceTranscript(transcript, confidence).catch(reportError);
       },
       (err) => {
         setListening(false);
@@ -185,9 +192,10 @@ export function App() {
             lang === "en" ? "en" : "hi"
           );
         } else {
-          handleVoiceTranscript("", 0.2).catch(console.error);
+          handleVoiceTranscript("", 0.2).catch(reportError);
         }
-      }
+      },
+      setLastHeard
     );
   };
 
@@ -236,6 +244,7 @@ export function App() {
     setPendingSetup(null);
     setPendingDisambiguation(null);
     await api.loadDemo();
+    knownDoseStatesRef.current.clear();
     await refreshAll();
     const msg =
       "Kamla ji (72) ka demo data load ho gaya hai: Telma 40, Metformin 500, Thyronorm 50 aur Ecosprin 75.";
@@ -289,6 +298,7 @@ export function App() {
   const handleRunOneMinuteDemo = async () => {
     clearDemoTimers();
     await api.loadDemo();
+    knownDoseStatesRef.current.clear();
     await refreshAll();
     setDemoRunning(true);
     setDemoStepLabel("Step 1/6: 08:00 AM — Initial Reminder + Gentle Chime");
@@ -344,21 +354,30 @@ export function App() {
         effectiveNow={effectiveNow}
         demoRunning={demoRunning}
         demoStepLabel={demoStepLabel}
-        onLoadDemo={handleLoadDemo}
+        onTestNoise={() => { setTab("home"); void handleVoiceTranscript("shor tv cooker aawaz unclear", 0.3).catch(reportError); }}
+        onLoadDemo={() => handleLoadDemo().catch(reportError)}
         onToggleDemoClock={() =>
-          api.advanceDemoClock({ enable: !profile?.demo_clock_enabled, minutes: 0 }).then(refreshAll)
+          api.advanceDemoClock({ enable: !profile?.demo_clock_enabled, minutes: 0 }).then(refreshAll).catch(reportError)
         }
-        onAdvanceMinutes={handleAdvanceClock}
-        onJumpSunday={handleJumpSunday}
-        onRunOneMinuteDemo={handleRunOneMinuteDemo}
+        onAdvanceMinutes={minutes => handleAdvanceClock(minutes).catch(reportError)}
+        onJumpSunday={() => handleJumpSunday().catch(reportError)}
+        onRunOneMinuteDemo={() => handleRunOneMinuteDemo().catch(reportError)}
         onToggleLanguage={(lang) =>
-          api.updateProfile({ preferred_language: lang }).then(refreshAll)
+          api.updateProfile({ preferred_language: lang }).then(refreshAll).catch(reportError)
         }
       />
 
       <main className="container" style={{ flex: 1 }}>
-        {tab === "home" && (
+        {error && <div role="alert" className="card error">{error} <button className="btn btn-outline" onClick={() => refreshAll().catch(reportError)}>दोबारा • Retry</button></div>}
+        {!profile && !error && <div role="status" className="card">लोड हो रहा है • Loading Khayal…</div>}
+        {profile && tab === "home" && (
           <HomeScreen
+            name={profile.name}
+            age={profile.age}
+            now={effectiveNow}
+            events={todayEvents}
+            medicines={medicines}
+            confidence={confidence}
             listening={listening}
             lastHeard={lastHeard}
             lastResponse={lastResponse}
@@ -367,24 +386,24 @@ export function App() {
             pendingDisambiguation={pendingDisambiguation}
             onMicTap={handleMicTap}
             onReadScreen={handleReadHomeScreen}
-            onSendTextCommand={(txt, conf) => handleVoiceTranscript(txt, conf).catch(console.error)}
-            onConfirmSetupYes={() => handleVoiceTranscript("Haan", 0.95).catch(console.error)}
-            onConfirmSetupNo={() => handleVoiceTranscript("Nahi", 0.95).catch(console.error)}
+            onSendTextCommand={(txt, conf) => handleVoiceTranscript(txt, conf).catch(reportError)}
+            onConfirmSetupYes={() => handleVoiceTranscript("Haan", 0.95).catch(reportError)}
+            onConfirmSetupNo={() => handleVoiceTranscript("Nahi", 0.95).catch(reportError)}
             onOpenStripCamera={() =>
               setCameraTarget({ medicineName: String(pendingSetup?.name || "Medicine") })
             }
-            onDoseAction={(id, action, words) => handleDoseAction(id, action, words).catch(console.error)}
-            onSelectCandidate={(name) => handleVoiceTranscript(name, 0.95).catch(console.error)}
+            onDoseAction={(id, action, words) => handleDoseAction(id, action, words).catch(reportError)}
+            onSelectCandidate={(name) => handleVoiceTranscript(name, 0.95).catch(reportError)}
             onConfirmMessageSon={(yes) =>
-              handleVoiceTranscript(yes ? "Haan bhej do" : "Nahi", 0.95).catch(console.error)
+              handleVoiceTranscript(yes ? "Haan bhej do" : "Nahi", 0.95).catch(reportError)
             }
           />
         )}
 
-        {tab === "today" && (
+        {profile && tab === "today" && (
           <TodayScreen
             events={todayEvents}
-            onDoseAction={(id, action) => handleDoseAction(id, action).catch(console.error)}
+            onDoseAction={(id, action) => handleDoseAction(id, action).catch(reportError)}
             onReadAloud={() => {
               const summaryText = todayEvents
                 .map((e) => `${e.medicine_name} ${e.scheduled_time}, ${e.status}`)
@@ -397,7 +416,7 @@ export function App() {
           />
         )}
 
-        {tab === "schedule" && (
+        {profile && tab === "schedule" && (
           <ScheduleScreen
             medicines={medicines}
             onAddMedicine={async (data) => {
@@ -422,7 +441,7 @@ export function App() {
           />
         )}
 
-        {tab === "family" && (
+        {profile && tab === "family" && (
           <FamilyScreen
             contact={contact}
             outbox={outbox}
@@ -438,13 +457,15 @@ export function App() {
           />
         )}
 
-        {tab === "summary" && (
+        {profile && tab === "summary" && (
           <WeeklySummaryScreen
             summary={summary}
             onSendSundayAlert={async () => {
-              await api.sendSundaySummary();
-              await refreshAll();
-              setTab("family");
+              try {
+                await api.sendSundaySummary();
+                await refreshAll();
+                setTab("family");
+              } catch { reportError(); }
             }}
             onReadAloud={() => {
               if (!summary) return;
@@ -466,9 +487,9 @@ export function App() {
         <ReminderModal
           event={modalEvent}
           louder={modalLouder}
-          onTaken={() => handleDoseAction(modalEvent.id, "taken", "Le li").catch(console.error)}
-          onSnooze={() => handleDoseAction(modalEvent.id, "snooze", "Baad mein").catch(console.error)}
-          onSkip={() => handleDoseAction(modalEvent.id, "skip", "Nahi leni").catch(console.error)}
+          onTaken={() => handleDoseAction(modalEvent.id, "taken", "Le li").catch(reportError)}
+          onSnooze={() => handleDoseAction(modalEvent.id, "snooze", "Baad mein").catch(reportError)}
+          onSkip={() => handleDoseAction(modalEvent.id, "skip", "Nahi leni").catch(reportError)}
           onSpeakReminder={() => announceReminder(modalEvent, modalLouder)}
           onVoiceReply={() => {
             setModalEvent(null);
@@ -482,7 +503,7 @@ export function App() {
       {cameraTarget && (
         <StripCameraModal
           medicineName={cameraTarget.medicineName}
-          onSavePhoto={handleSaveStripPhoto}
+          onSavePhoto={photo => handleSaveStripPhoto(photo).catch(reportError)}
           onClose={() => setCameraTarget(null)}
         />
       )}

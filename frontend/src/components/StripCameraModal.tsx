@@ -1,6 +1,8 @@
 import React, { useRef, useState } from "react";
 import { Camera, Upload, X } from "lucide-react";
 
+import { useDialogFocus } from "./useDialogFocus";
+
 interface StripCameraModalProps {
   medicineName: string;
   onSavePhoto: (dataUrl: string) => void;
@@ -12,6 +14,7 @@ export const StripCameraModal: React.FC<StripCameraModalProps> = ({
   onSavePhoto,
   onClose,
 }) => {
+  const dialog = useDialogFocus(onClose);
   const fileRef = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<string | null>(null);
 
@@ -29,6 +32,7 @@ export const StripCameraModal: React.FC<StripCameraModalProps> = ({
 
   return (
     <div
+      ref={dialog}
       role="dialog"
       aria-modal="true"
       aria-label="Medicine Strip Photo"
@@ -49,7 +53,7 @@ export const StripCameraModal: React.FC<StripCameraModalProps> = ({
             पत्ता दिखाएँ • Show Strip ({medicineName})
           </h3>
           <button type="button" className="btn btn-soft" style={{ minHeight: 40, padding: 8 }} onClick={onClose}>
-            <X size={20} />
+            <X size={20} /> बंद • Close
           </button>
         </div>
         <p style={{ marginTop: 0, color: "#374151" }}>

@@ -33,6 +33,26 @@ python -m uvicorn backend.app.main:app --host 0.0.0.0 --port 3000
 ```
 Open `http://localhost:3000`. The local SQLite database defaults to `khayal.db` in the project root; it is ignored by Git. Set `KHAYAL_DB_PATH` to change it.
 
+### Using the redesigned screens
+
+Home displays India Standard Time. Open **डेमो • Demo** for Kamla's demo data, the clock controls, the one-minute reminder cycle, and Test Noise. Loading the demo replaces the current records. Returning to Live time resumes the real India clock.
+
+Today groups doses by morning, afternoon and night. Schedule shows stock in days. The Family Outbox creates one refill reminder per medicine when stock falls below five days, including when demo data loads. Weekly Summary divides on-time doses by elapsed doses, using the existing 45-minute confirmation window. Future and pending doses are excluded. Each daily marker shows on-time doses over elapsed doses for that day.
+
+The production bundle includes Nunito, Noto Sans Devanagari and the icons. The offline parser accepts typed commands whenever browser speech recognition is unavailable.
+
+### Run frontend browser tests
+
+Install the backend requirements and frontend dependencies from the local-run steps above. The browser suite starts FastAPI with a temporary database on port 3039.
+
+```bash
+cd frontend
+npx playwright install chromium
+npm test
+```
+
+Set `KHAYAL_BROWSER_CHANNEL=chrome` to use an installed Google Chrome. The browser suite loads demo data and writes its screen captures to `frontend/test-results`.
+
 ### Run Backend Tests
 ```bash
 python -m pytest -v backend/tests

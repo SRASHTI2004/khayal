@@ -8,7 +8,7 @@ interface SpeechRecognitionResultLike {
 }
 
 interface SpeechRecognitionEventLike {
-  results: ArrayLike<ArrayLike<SpeechRecognitionResultLike>>;
+  results: ArrayLike<ArrayLike<SpeechRecognitionResultLike> & { isFinal: boolean }>;
 }
 
 interface SpeechRecognitionInstance {
@@ -82,7 +82,8 @@ export function speakText(
 export function startVoiceCapture(
   preferredLanguage: "hi" | "en" | "hinglish",
   onSuccess: (transcript: string, confidence: number) => void,
-  onError: (reason: string) => void
+  onError: (reason: string) => void,
+  onInterim?: (transcript: string) => void
 ): () => void {
   const w = window as unknown as {
     SpeechRecognition?: new () => SpeechRecognitionInstance;
@@ -95,12 +96,17 @@ export function startVoiceCapture(
   }
   const recognition = new Ctor();
   recognition.lang = preferredLanguage === "en" ? "en-IN" : "hi-IN";
-  recognition.interimResults = false;
+  recognition.interimResults = Boolean(onInterim);
   recognition.maxAlternatives = 1;
   recognition.continuous = false;
 
   let handled = false;
   recognition.onresult = (event) => {
+    if (handled) return;
+    if (event.results[0]?.isFinal === false) {
+      onInterim?.(event.results[0][0]?.transcript || "");
+      return;
+    }
     handled = true;
     const alt = event.results?.[0]?.[0];
     const transcript = alt?.transcript || "";
@@ -119,7 +125,7 @@ export function startVoiceCapture(
       onError("no_speech");
     }
   };
-  recognition.start();
+  try { recognition.start(); } catch { handled = true; onError("audio_error"); }
   return () => {
     try {
       recognition.stop();

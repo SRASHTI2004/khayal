@@ -3,6 +3,8 @@ import { BellRing, CheckCircle2, Clock, Mic, Volume2, XCircle } from "lucide-rea
 import type { DoseEvent } from "../types";
 import { formatFoodLabel, formatTimeDisplay } from "../utils/i18n";
 
+import { useDialogFocus } from "./useDialogFocus";
+
 interface ReminderModalProps {
   event: DoseEvent;
   louder: boolean;
@@ -24,8 +26,10 @@ export const ReminderModal: React.FC<ReminderModalProps> = ({
   onVoiceReply,
   onDismiss,
 }) => {
+  const dialog = useDialogFocus(onDismiss);
   return (
     <div
+      ref={dialog}
       role="dialog"
       aria-modal="true"
       aria-label="Medicine Reminder"

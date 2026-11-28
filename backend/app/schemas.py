@@ -195,7 +195,14 @@ class VoiceResponseOut(BaseModel):
     extra: dict[str, Any] = Field(default_factory=dict)
 
 
+class SummaryDay(BaseModel):
+    date: str
+    elapsed: int
+    on_time: int
+
+
 class WeeklySummaryOut(BaseModel):
+    days: list[SummaryDay]
     start_date: str
     end_date: str
     elapsed_count: int

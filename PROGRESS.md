@@ -9,24 +9,24 @@
 - India Standard Time schedule timestamps, React screens and action wiring, speech APIs, camera/photo UI, and demo data/clock.
 - Docker Compose and Render Blueprint configuration with `/api/health` and persistent `/data` storage.
 
-## Verified in This Environment
+## Redesign and regression coverage
 
-- Backend: 21 tests passed (`python -m pytest -v -p no:cacheprovider backend/tests`). One upstream Starlette deprecation warning.
-- Frontend: `npm run build` passed; TypeScript and Vite production bundle completed.
-- Local FastAPI runtime on port 3000 served `/` and `/api/health`; no Gemini key was configured.
-- Demo API flow created the 08:00 dose, 08:02 louder repeat, 08:15/08:30/08:45 repeats, 09:45 missed-dose state, and one family outbox item.
+- Refill alerts use a unique medicine ID in SQLite. Existing outbox messages are preserved. Loading Kamla's demo creates the Metformin reminder for Rahul.
+- The weekly report and its seven daily markers use on-time confirmations and elapsed doses. Upcoming doses have their own count. The live header uses India time even when the browser runs in another time zone.
+- Five bilingual screens share bundled fonts, large touch controls, focus rings and reduced-motion support. Home supports interim transcripts, microphone metering and a typed fallback.
+- The browser suite covers five screens at 390px and 1440px, axe accessibility checks, mobile font and target sizes, strip upload, stock and contact changes, reminder actions, a failed request and simulated speech recognition.
+- Physical microphone, audible speech output, physical camera capture and Render deployment require separate verification. The Family Outbox provides links that the user can open manually.
 
-## Not Verified / Remaining
+## Verification completed on 28 November 2026
 
-- Docker and Docker Compose are not installed in the current environment. The Docker image build and clean Compose startup therefore remain unverified.
-- No browser is available in the current environment. Speech recognition, microphone/camera permission flows, and visual mobile/desktop layouts remain unverified in a real browser.
-- Render deployment has not been run. It requires connecting the repository and applying `render.yaml`; the Starter web service and persistent disk are paid. Keep one instance for SQLite.
-- Browser speech and chimes require the app to be open. The backend reminder worker continues the schedule and persists family alerts while the UI is closed; there is no web push or real WhatsApp delivery.
+A fresh local clone with an empty Gemini key and no `.env`, prebuilt frontend or installed node modules started on port 3000 with `docker compose up --build -d` and a new SQLite volume. The health endpoint returned `ok` and `ai_enabled: false`. Loading the demo produced one refill reminder for Metformin, 5 of 5 elapsed doses on time and 4 pending doses.
 
-## Next Verification Commands
+All 25 backend tests passed inside the final image. All five Playwright tests passed against the running Compose service in Chrome. Each of the five screens passed the automated WCAG A/AA checks at both 390px and 1440px. The mobile checks found no visible text smaller than 24px, undersized tap targets or horizontal page overflow. No external page asset requests were observed. Speech recognition events were simulated and the strip image was supplied as a file.
+
+## Verification commands
 
 ```bash
+python -m pytest -q backend/tests
+npm --prefix frontend test
 docker compose up --build
-python -m pytest -v backend/tests
-npm --prefix frontend run build
 ```

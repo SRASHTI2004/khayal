@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { AlertTriangle, Camera, Plus, Trash2, Volume2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Camera, Plus, Trash2, Volume2 } from "lucide-react";
 import type { Medicine } from "../types";
 import { formatFoodLabel, formatTimeDisplay } from "../utils/i18n";
 
@@ -75,9 +75,9 @@ export const ScheduleScreen: React.FC<ScheduleScreenProps> = ({
 
   return (
     <div style={{ display: "grid", gap: 14 }}>
-      <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+      <header className="page-head">
         <div>
-          <h2 style={{ margin: 0, fontSize: "1.5rem" }}>दवाइयों की समय-सारणी • Schedule</h2>
+          <div className="eyebrow">दवाइयों की समय-सारणी</div><h1>Medicine schedule</h1>
           <div style={{ color: "#374151", fontWeight: 600 }}>
             {medicines.length} सेव दवाइयाँ • Saved Medicines
           </div>
@@ -95,21 +95,24 @@ export const ScheduleScreen: React.FC<ScheduleScreenProps> = ({
             </div>
           </button>
         </div>
-      </div>
+      </header>
 
+      {formError && <p role="alert" className="card error">{formError}</p>}
       {showAdd && (
-        <form onSubmit={handleSubmit} className="card" style={{ display: "grid", gap: 12, borderColor: "#0f5c54" }}>
-          {formError && <div role="alert" style={{ color: "#991b1b", fontWeight: 700 }}>{formError}</div>}
+        <form onSubmit={evt => handleSubmit(evt).catch(() => setFormError("सेव नहीं हुआ • Could not save medicine."))} className="card" style={{ display: "grid", gap: 12, borderColor: "#0f5c54" }}>
+
           <h3 style={{ margin: 0 }}>नई दवाई • New Medicine</h3>
           <div className="desktop-grid-2" style={{ display: "grid", gap: 10 }}>
             <input
               required
+              aria-label="दवाई का नाम • Name (e.g. Telma)"
               placeholder="दवाई का नाम • Name (e.g. Telma)"
               value={name}
               onChange={(e) => setName(e.target.value)}
               style={{ minHeight: 48, padding: 10, borderRadius: 10, border: "2px solid #9ca3af", fontSize: "1rem" }}
             />
             <input
+              aria-label="ताकत • Strength (e.g. 40)"
               placeholder="ताकत • Strength (e.g. 40)"
               value={strength}
               required
@@ -121,19 +124,21 @@ export const ScheduleScreen: React.FC<ScheduleScreenProps> = ({
               min={1}
               max={6}
               required
+              aria-label="खुराक • Tablets per dose"
               placeholder="खुराक • Tablets per dose"
               value={dose}
               onChange={(e) => setDose(e.target.value)}
               style={{ minHeight: 48, padding: 10, borderRadius: 10, border: "2px solid #9ca3af", fontSize: "1rem" }}
             />
             <input
+              aria-label="समय • Times (e.g. 08:30, 20:30)"
               placeholder="समय • Times (e.g. 08:30, 20:30)"
               value={timesText}
               required
               onChange={(e) => setTimesText(e.target.value)}
               style={{ minHeight: 48, padding: 10, borderRadius: 10, border: "2px solid #9ca3af", fontSize: "1rem" }}
             />
-            <select
+            <select aria-label="खाने का निर्देश • Food instruction"
               value={food}
               required
               onChange={(e) => setFood(e.target.value)}
@@ -149,6 +154,7 @@ export const ScheduleScreen: React.FC<ScheduleScreenProps> = ({
             <input
               type="number"
               min={0}
+              aria-label="बची गोलियाँ • Tablets in stock"
               placeholder="बची गोलियाँ • Tablets in stock"
               value={stock}
               required
@@ -157,7 +163,8 @@ export const ScheduleScreen: React.FC<ScheduleScreenProps> = ({
             />
           </div>
           <input
-            placeholder="पहचान शब्द • Voice hints (e.g. bp, sugar, thyroid)"
+            aria-label="पहचान शब्द • Voice hints (e.g. bp, sugar, thyroid)"
+              placeholder="पहचान शब्द • Voice hints (e.g. bp, sugar, thyroid)"
             value={aliases}
             onChange={(e) => setAliases(e.target.value)}
             style={{ minHeight: 48, padding: 10, borderRadius: 10, border: "2px solid #9ca3af", fontSize: "1rem" }}
@@ -168,10 +175,11 @@ export const ScheduleScreen: React.FC<ScheduleScreenProps> = ({
         </form>
       )}
 
-      <div className="desktop-grid-2" style={{ display: "grid", gap: 14 }}>
-        {medicines.map((med) => (
+      {!medicines.length && <p className="card">अभी कोई दवा नहीं • Add your first medicine above.</p>}
+      <div className="timeline">
+        {[...medicines].sort((a,b) => ([...a.times].sort()[0] || "").localeCompare([...b.times].sort()[0] || "")).map((med) => (
           <div key={med.id} className="card" style={{ display: "grid", gap: 10 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+            <div className="row between">
               <div>
                 <h3 style={{ margin: 0, fontSize: "1.4rem", color: "#0f5c54" }}>
                   {med.name} {med.strength}
@@ -187,10 +195,10 @@ export const ScheduleScreen: React.FC<ScheduleScreenProps> = ({
                 type="button"
                 className="btn btn-soft"
                 style={{ minHeight: 40, padding: "6px 10px" }}
-                onClick={() => onDeleteMedicine(med.id)}
+                onClick={() => onDeleteMedicine(med.id).catch(() => setFormError("दवा हटाई नहीं गई • Delete failed."))}
                 aria-label={`Delete ${med.name}`}
               >
-                <Trash2 size={18} />
+                <Trash2 size={18} /> हटाएँ • Delete
               </button>
             </div>
 
@@ -215,16 +223,17 @@ export const ScheduleScreen: React.FC<ScheduleScreenProps> = ({
                 gap: 8,
               }}
             >
+              <div className="stock-meter" aria-hidden="true"><i style={{width: `${Math.min(100,med.days_left / 30 * 100)}%`, background: med.low_stock ? "var(--danger)" : "var(--primary)"}} /></div>
               <div style={{ fontWeight: 700, color: med.low_stock ? "#991b1b" : "#111827" }}>
-                {med.low_stock && <AlertTriangle size={16} style={{ verticalAlign: "middle", marginRight: 6 }} />}
-                स्टॉक: {med.stock_count} गोलियाँ (~{med.days_left} दिन)
+                {med.low_stock ? <AlertTriangle /> : <CheckCircle2 />} {med.low_stock ? "कम स्टॉक • Low stock" : "पर्याप्त • In stock"}<br/>
+                स्टॉक: {med.stock_count} गोलियाँ  · {med.days_left} दिन • days left
               </div>
-              <div style={{ display: "flex", gap: 6 }}>
+              <div className="row">
                 <button
                   type="button"
                   className="btn btn-soft"
                   style={{ minHeight: 38, padding: "4px 10px", fontSize: "0.85rem" }}
-                  onClick={() => onUpdateStock(med.id, med.stock_count + 10)}
+                  onClick={() => onUpdateStock(med.id, med.stock_count + 10).catch(() => setFormError("स्टॉक अपडेट नहीं हुआ • Stock update failed."))}
                 >
                   +10 पत्ता • Refill
                 </button>
@@ -232,7 +241,7 @@ export const ScheduleScreen: React.FC<ScheduleScreenProps> = ({
                   type="button"
                   className="btn btn-soft"
                   style={{ minHeight: 38, padding: "4px 10px", fontSize: "0.85rem" }}
-                  onClick={() => onUpdateStock(med.id, 3)}
+                  onClick={() => onUpdateStock(med.id, 3).catch(() => setFormError("स्टॉक अपडेट नहीं हुआ • Stock update failed."))}
                 >
                   3 बची • Test Low
                 </button>

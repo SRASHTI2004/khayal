@@ -168,10 +168,10 @@ def load_kamla_demo_data(db: Session, now: datetime | None = None) -> dict:
             created_at=datetime(yesterday.year, yesterday.month, yesterday.day, 21, 35),
         )
     )
-    db.commit()
+    db.flush()
 
     demo_now = datetime(today.year, today.month, today.day, 7, 59, 0)
-    today_events = ensure_daily_schedule(db, target_date=today, now=demo_now)
+    today_events = ensure_daily_schedule(db, target_date=today, now=demo_now, commit=False)
 
     # Mark 07:00 Thyronorm as taken so 08:00 Telma is ready for the demo clock trigger
     for ev in today_events:

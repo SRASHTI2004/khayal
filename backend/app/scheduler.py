@@ -33,6 +33,8 @@ def ensure_daily_schedule(
     db: Session,
     target_date: date | None = None,
     now: datetime | None = None,
+    *,
+    commit: bool = True,
 ) -> list[DoseEvent]:
     """Generate today's DoseEvent rows deterministically for all active medicines."""
     ref_now = now or get_effective_now(db)
@@ -78,7 +80,10 @@ def ensure_daily_schedule(
             created.append(event)
 
     if created:
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
     return (
         db.query(DoseEvent)
         .filter(DoseEvent.dose_date == day_str)

@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from .inventory import medicine_stock_status, parse_times
 from .models import DoseEvent, Medicine
-from .schemas import MedicineOut, WeeklySummaryOut
+from .schemas import MedicineOut, SummaryDay, WeeklySummaryOut
 
 
 def to_medicine_out(med: Medicine) -> MedicineOut:
@@ -48,18 +48,23 @@ def compute_weekly_summary(db: Session, now: datetime) -> WeeklySummaryOut:
     elapsed = [e for e in events if e.scheduled_at <= now and e.status != "pending"]
     elapsed_count = len(elapsed)
     taken_total = sum(1 for e in events if e.status == "taken")
-    taken_on_time = sum(
-        1
-        for e in elapsed
+    on_time = [
+        e for e in elapsed
         if e.status == "taken"
         and (
             e.confirmed_at is None
             or (e.confirmed_at - e.scheduled_at) <= timedelta(minutes=45)
         )
-    )
+    ]
+    taken_on_time = len(on_time)
+    days = []
+    for offset in range(7):
+        day = (start_date + timedelta(days=offset)).isoformat()
+        days.append(SummaryDay(date=day, elapsed=sum(e.dose_date == day for e in elapsed),
+                               on_time=sum(e.dose_date == day for e in on_time)))
     missed_count = sum(1 for e in events if e.status == "missed")
     skipped_count = sum(1 for e in events if e.status == "skipped")
-    pending_count = sum(1 for e in events if e.status in ("pending", "due", "snoozed"))
+    pending_count = sum(1 for e in events if e.status == "pending")
 
     adherence = round((taken_on_time / elapsed_count) * 100) if elapsed_count else 100
 
@@ -67,9 +72,13 @@ def compute_weekly_summary(db: Session, now: datetime) -> WeeklySummaryOut:
     refill_meds = [m_out for m in meds if (m_out := to_medicine_out(m)).low_stock]
 
     refill_names = ", ".join(f"{m.name} ({m.stock_count} left)" for m in refill_meds) or "None"
+    adherence_text = (
+        f"{taken_on_time} of {elapsed_count} doses taken on time ({adherence}% adherence)"
+        if elapsed_count else "No elapsed doses yet"
+    )
     summary_en = (
         f"Weekly Khayal Summary ({start_str} to {end_str}): "
-        f"{taken_on_time} of {elapsed_count} doses taken on time ({adherence}% adherence), "
+        f"{adherence_text}, "
         f"{missed_count} missed, {skipped_count} skipped, {pending_count} pending. Refill needed: {refill_names}."
     )
     refill_names_hi = ", ".join(m.name for m in refill_meds) or "koi nahi"
@@ -79,6 +88,7 @@ def compute_weekly_summary(db: Session, now: datetime) -> WeeklySummaryOut:
     )
 
     return WeeklySummaryOut(
+        days=days,
         start_date=start_str,
         end_date=end_str,
         total_scheduled=total_scheduled,

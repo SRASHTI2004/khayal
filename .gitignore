@@ -5,6 +5,8 @@ __pycache__/
 uploads/
 .pytest_cache/
 frontend/dist/
+frontend/test-results/
+frontend/playwright-report/
 *.tsbuildinfo
 *.db-shm
 *.db-wal

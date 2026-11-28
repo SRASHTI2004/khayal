@@ -1,136 +1,47 @@
-import React from "react";
-import { CheckCircle2, Clock, Volume2, XCircle } from "lucide-react";
+import { Camera, Check, CircleMinus, Clock, Moon, Sun, Sunrise, TriangleAlert, Volume2, X } from "lucide-react";
 import type { DoseEvent } from "../types";
 import { formatFoodLabel, formatStatusLabel, formatTimeDisplay } from "../utils/i18n";
+import { ProgressRing } from "../components/ProgressRing";
 
-interface TodayScreenProps {
-  events: DoseEvent[];
-  onDoseAction: (eventId: number, action: "taken" | "snooze" | "skip") => void;
-  onReadAloud: () => void;
+const groups = [
+  {hi:"सुबह", en:"Morning", icon:Sunrise, from:0, to:12},
+  {hi:"दोपहर", en:"Afternoon", icon:Sun, from:12, to:18},
+  {hi:"रात", en:"Night", icon:Moon, from:18, to:24},
+];
+
+export function TodayScreen({events,onDoseAction,onReadAloud}: {
+  events:DoseEvent[]; onDoseAction:(id:number,action:"taken"|"snooze"|"skip")=>void; onReadAloud:()=>void;
+}) {
+  const taken = events.filter(e => e.status === "taken").length;
+  return <div className="stack">
+    <header className="page-head"><div><div className="eyebrow">आज की दवाइयाँ</div><h1>Today's medicine intake</h1>
+      <p>{taken} of {events.length} doses taken</p></div>
+      <ProgressRing value={events.length ? 100*taken/events.length : 0} label={`${taken}/${events.length}`}/>
+      <button className="btn btn-outline" onClick={onReadAloud}><Volume2/> सुनें • Read aloud</button>
+    </header>
+    {!events.length && <p className="card">आज कोई दवा तय नहीं है • Add a medicine in Schedule or load Demo Data.</p>}
+    {groups.map(({hi,en,icon: Icon,from,to}) => {
+      const doses = events.filter(e => +e.scheduled_time.slice(0,2) >= from && +e.scheduled_time.slice(0,2) < to);
+      return !!events.length && <section key={en}><h2 className="period"><Icon /> {hi} · {en}</h2>
+        {!doses.length && <p className="empty">कोई खुराक नहीं • No doses scheduled</p>}
+        <div className="dose-grid">{doses.map(ev => {
+          const st = formatStatusLabel(ev.status);
+          const StatusIcon = ev.status === "taken" ? Check : ev.status === "missed" ? TriangleAlert : ev.status === "skipped" ? CircleMinus : Clock;
+          return <article className="card dose-card" key={ev.id}>
+            <div className="row between"><strong className="dose-time">{formatTimeDisplay(ev.scheduled_time)}</strong>
+              <span className={`badge ${st.cls}`}><StatusIcon/>{st.hi} · {st.en}</span></div>
+            <div className="medicine-line"><div className="strip-slot">{ev.photo ? <img src={ev.photo} alt={ev.medicine_name+" strip"}/> : <Camera aria-label="No strip photo" />}</div>
+              <div><h3>{ev.medicine_name} {ev.strength}</h3><p>{ev.dose} {ev.dose_unit}</p></div></div>
+            <p>{formatFoodLabel(ev.food_instruction)}</p>
+            {ev.words_heard && <p>सुना गया • Heard “{ev.words_heard}”</p>}
+            {["pending","due","snoozed"].includes(ev.status) && <div className="dose-actions">
+              <button className="btn btn-primary" onClick={() => onDoseAction(ev.id,"taken")}><Check/>ले ली • Taken</button>
+              <button className="btn btn-soft" onClick={() => onDoseAction(ev.id,"snooze")}><Clock/>बाद में • Later</button>
+              <button className="btn btn-outline" onClick={() => onDoseAction(ev.id,"skip")}><X/>छोड़ें • Skip</button>
+            </div>}
+          </article>;
+        })}</div>
+      </section>;
+    })}
+  </div>;
 }
-
-export const TodayScreen: React.FC<TodayScreenProps> = ({
-  events,
-  onDoseAction,
-  onReadAloud,
-}) => {
-  return (
-    <div style={{ display: "grid", gap: 14 }}>
-      <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
-        <div>
-          <h2 style={{ margin: 0, fontSize: "1.5rem" }}>आज की दवाइयाँ • Today's Medicines</h2>
-          <div style={{ color: "#374151", fontWeight: 600 }}>
-            {events.length} कुल खुराक • {events.filter((e) => e.status === "taken").length} ली गईं
-          </div>
-        </div>
-        <button type="button" className="btn btn-primary" onClick={onReadAloud}>
-          <Volume2 size={22} />
-          <div className="bilingual-btn">
-            <span className="bilingual-hi">आज की सूची सुनें</span>
-            <span className="bilingual-en">Read Today Aloud</span>
-          </div>
-        </button>
-      </div>
-
-      {events.length === 0 ? (
-        <div className="card" style={{ textAlign: "center", padding: 30 }}>
-          <p style={{ fontSize: "1.2rem", fontWeight: 700, margin: 0 }}>
-            आज के लिए कोई दवाई सेव नहीं है। ऊपर "Try with Demo Data" दबाएँ या बोलकर दवाई जोड़ें।
-          </p>
-        </div>
-      ) : (
-        <div className="desktop-grid-2" style={{ display: "grid", gap: 14 }}>
-          {events.map((ev) => {
-            const st = formatStatusLabel(ev.status);
-            const actionable = ev.status === "due" || ev.status === "snoozed" || ev.status === "pending";
-            return (
-              <div
-                key={ev.id}
-                className="card"
-                style={{
-                  borderColor: ev.status === "due" ? "#d97706" : ev.status === "missed" ? "#b91c1c" : "#d1d5db",
-                  borderWidth: ev.status === "due" ? 3 : 2,
-                  display: "grid",
-                  gap: 10,
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
-                  <div>
-                    <div style={{ fontSize: "1.15rem", fontWeight: 800, color: "#0f5c54" }}>
-                      {formatTimeDisplay(ev.scheduled_time)}
-                    </div>
-                    <h3 style={{ margin: "2px 0", fontSize: "1.45rem" }}>
-                      {ev.medicine_name} {ev.strength}
-                    </h3>
-                  </div>
-                  <span className={`badge ${st.cls}`}>
-                    {st.hi} • {st.en}
-                  </span>
-                </div>
-
-                <div style={{ fontWeight: 700, color: "#1f2937" }}>
-                  {ev.dose} {ev.dose_unit} • {formatFoodLabel(ev.food_instruction)}
-                </div>
-
-                {ev.photo && (
-                  <img
-                    src={ev.photo}
-                    alt={`${ev.medicine_name} strip`}
-                    style={{ width: "100%", maxHeight: 120, objectFit: "cover", borderRadius: 10 }}
-                  />
-                )}
-
-                {ev.words_heard && (
-                  <div style={{ fontSize: "0.9rem", color: "#374151", background: "#f3f4f6", padding: "6px 10px", borderRadius: 8 }}>
-                    सुना गया • Heard: "{ev.words_heard}"
-                  </div>
-                )}
-
-                {actionable && (
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
-                    <button
-                      type="button"
-                      className="btn btn-success"
-                      style={{ padding: "8px 6px" }}
-                      onClick={() => onDoseAction(ev.id, "taken")}
-                    >
-                      <CheckCircle2 size={18} />
-                      <div className="bilingual-btn">
-                        <span className="bilingual-hi">ले ली</span>
-                        <span className="bilingual-en">Taken</span>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-amber"
-                      style={{ padding: "8px 6px" }}
-                      onClick={() => onDoseAction(ev.id, "snooze")}
-                    >
-                      <Clock size={18} />
-                      <div className="bilingual-btn">
-                        <span className="bilingual-hi">बाद में</span>
-                        <span className="bilingual-en">Later</span>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-outline"
-                      style={{ padding: "8px 6px" }}
-                      onClick={() => onDoseAction(ev.id, "skip")}
-                    >
-                      <XCircle size={18} />
-                      <div className="bilingual-btn">
-                        <span className="bilingual-hi">छोड़ें</span>
-                        <span className="bilingual-en">Skip</span>
-                      </div>
-                    </button>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-};

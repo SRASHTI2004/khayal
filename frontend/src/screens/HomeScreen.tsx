@@ -1,9 +1,18 @@
 import React, { useState } from "react";
-import { Camera, Check, Clock, MessageSquareHeart, Mic, MicOff, Send, Volume2, X } from "lucide-react";
-import type { DoseEvent, VoiceResponse } from "../types";
+import { Camera, Check, Clock, Activity, Sunrise, CalendarClock, Pill, MessageSquareHeart, Mic, MicOff, Send, Volume2, X } from "lucide-react";
+import type { DoseEvent, Medicine, VoiceResponse } from "../types";
 import { isSpeechRecognitionSupported } from "../utils/speech";
 
+import { Waveform } from "../components/Waveform";
+import { formatFoodLabel, formatTimeDisplay } from "../utils/i18n";
+
 interface HomeScreenProps {
+  now: string;
+  name: string;
+  age: number;
+  events: DoseEvent[];
+  medicines: Medicine[];
+  confidence: number | null;
   listening: boolean;
   lastHeard: string;
   lastResponse: VoiceResponse | null;
@@ -22,6 +31,7 @@ interface HomeScreenProps {
 }
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
+  now, name, age, events, medicines, confidence,
   listening,
   lastHeard,
   lastResponse,
@@ -39,6 +49,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onConfirmMessageSon,
 }) => {
   const [typedInput, setTypedInput] = useState("");
+  const current = new Date(now + "+05:30").getTime();
+  const remaining = events.filter(e => ["pending","due","snoozed"].includes(e.status)).map(e => ({
+    name: e.medicine_name, strength: e.strength, food: e.food_instruction, time: e.scheduled_time,
+    at: new Date((e.status === "snoozed" && e.next_reminder_at || e.scheduled_at) + "+05:30").getTime(),
+  }));
+  const tomorrow = medicines.flatMap(m => m.times.map(time => ({
+    name: m.name, strength: m.strength, food: m.food_instruction, time,
+    at: new Date(now.slice(0,10) + "T" + time + ":00+05:30").getTime() + 86400000,
+  })));
+  const next = [...remaining, ...tomorrow].sort((a,b) => a.at-b.at)[0];
+  const minutes = next ? Math.max(0, Math.ceil((next.at-current)/60000)) : 0;
   const micSupported = isSpeechRecognitionSupported();
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -60,73 +81,42 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   ];
 
   return (
-    <div style={{ display: "grid", gap: 18 }}>
-      {/* Top Speaker Read-Aloud Banner */}
-      <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", background: "#e6f4f1", borderColor: "#0f5c54" }}>
-        <div>
-          <h1 style={{ margin: 0, fontSize: "1.45rem", color: "#0f5c54" }}>
-            नमस्ते • Namaste
-          </h1>
-          <div style={{ fontSize: "1rem", fontWeight: 600 }}>
-            {activeDueEvent
-              ? `अभी ${activeDueEvent.medicine_name} (${activeDueEvent.scheduled_time}) का समय है • Dose Due Now`
-              : "माइक दबाएँ और अपनी दवाई के बारे में बोलें • Tap mic and speak"}
-          </div>
+    <div className="home-layout">
+      <section className="hero">
+        <div className="hero-title">
+          <div className="hero-meta"><Sunrise aria-hidden="true" /> {name} · {age} वर्ष</div>
+          <h1>सुप्रभात, {name === "Kamla" ? "कमला" : name} जी</h1>
+          <p>Suprabhat, {name} ji</p>
         </div>
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={onReadScreen}
-          aria-label="Read screen aloud"
-        >
-          <Volume2 size={24} />
-          <div className="bilingual-btn">
-            <span className="bilingual-hi">स्क्रीन सुनें</span>
-            <span className="bilingual-en">Read Aloud</span>
+        <div className="mic-stage">
+          <button className={`mic-ring ${listening ? "listening" : ""}`} aria-pressed={listening}
+            aria-label={listening ? "रोकें • Stop listening" : "बोलें • Tap to speak"} onClick={onMicTap}>
+            {listening ? <MicOff size={46} /> : <Mic size={46} />}
+            <strong>{listening ? "रोकें" : "बोलें"}</strong><span>{listening ? "Stop listening" : "Tap to speak"}</span>
+          </button>
+          {listening && <Waveform />}
+        </div>
+        <div className="transcript" aria-live="polite">
+          <Activity /><div><strong>{listening ? "सुन रहे हैं • Listening" : "सुना गया • Words heard"}</strong>
+          <p>{lastHeard || (listening ? "बोलिए… • Speak now…" : "माइक दबाकर बोलें • Tap the mic to begin.")}</p>
+          {confidence !== null && <span>विश्वास • Confidence {Math.round(confidence * 100)}%</span>}</div>
+        </div>
+        {!micSupported && <p>माइक उपलब्ध नहीं है • Use the text command below.</p>}
+      </section>
+      <aside className="home-side">
+        <section className="card next-card">
+          <div className="next-art" aria-hidden="true"><Sunrise size={52}/><i/><b/></div>
+          <div className="card-body"><div className="eyebrow"><CalendarClock /> अगली दवा</div>
+          <h2>Next medicine</h2>
+          {next ? <><p className="next-name"><Pill /> {next.name} {next.strength}</p>
+            <p>{formatTimeDisplay(next.time)} · {formatFoodLabel(next.food)}</p>
+            <strong className="badge badge-due"><Clock />{minutes ? `${minutes} मिनट • In ${minutes} min` : "अभी • Due now"}</strong></>
+            : <p>कोई दवा तय नहीं है • No medicine scheduled.</p>}
           </div>
-        </button>
-      </div>
-
-      {/* Central Very Large Microphone Button */}
-      <div className="card" style={{ display: "flex", flexDirection: "column", alignItems: "center", padding: "28px 18px", gap: 16 }}>
-        <button
-          type="button"
-          className={`mic-ring ${listening ? "listening" : ""}`}
-          onClick={onMicTap}
-          aria-label="Tap microphone to speak"
-        >
-          {listening ? <MicOff size={56} /> : <Mic size={56} />}
-          <span style={{ fontSize: "1.2rem", fontWeight: 800 }}>
-            {listening ? "सुन रही हूँ..." : "बोलें"}
-          </span>
-          <span style={{ fontSize: "0.92rem", fontWeight: 700 }}>
-            {listening ? "Listening..." : "Tap to Speak"}
-          </span>
-        </button>
-
-        {!micSupported && (
-          <div style={{ fontSize: "0.9rem", color: "#b45309", fontWeight: 700, textAlign: "center" }}>
-            Browser Web Speech mic is unavailable here — use the voice text box below to test every voice command.
-          </div>
-        )}
-
-        {lastHeard && (
-          <div
-            style={{
-              width: "100%",
-              background: "#f3f4f6",
-              borderRadius: 12,
-              padding: "10px 14px",
-              border: "1.5px solid #9ca3af",
-            }}
-          >
-            <div style={{ fontSize: "0.82rem", fontWeight: 700, color: "#4b5563" }}>
-              सुना गया • Words Heard:
-            </div>
-            <div style={{ fontSize: "1.1rem", fontWeight: 700 }}>"{lastHeard}"</div>
-          </div>
-        )}
-
+        </section>
+        <button className="btn btn-outline read-home" onClick={onReadScreen}><Volume2/> स्क्रीन सुनें • Read Aloud</button>
+      </aside>
+      <div className="voice-controls">
         {lastResponse && (
           <div
             style={{
@@ -257,7 +247,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     style={{ flex: 1, minWidth: 130 }}
                     onClick={() => onSelectCandidate(cand)}
                   >
-                    <span>{cand}</span>
+                    <span>चुनें • Select {cand}</span>
                   </button>
                 ))}
               </div>
@@ -294,15 +284,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       </div>
 
       {/* Text & Noise Simulation Backup Bar */}
-      <div className="card">
-        <div style={{ fontWeight: 800, marginBottom: 8 }}>
-          आवाज़ लिखें या टेस्ट करें • Voice Text & Noise Simulator
-        </div>
+      <div className="card command-card">
+        <h2>
+          लिखकर बोलें • Text command
+        </h2>
         <form onSubmit={handleSubmit} style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <input
             type="text"
             value={typedInput}
             onChange={(e) => setTypedInput(e.target.value)}
+            aria-label="आवाज़ लिखें • Text command"
             placeholder="उदा. Telma forty, subah nashte ke baad, roz"
             style={{
               flex: 1,
@@ -318,16 +309,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             <Send size={20} />
             <span>भेजें • Send</span>
           </button>
-          <button
-            type="button"
-            className="btn btn-soft"
-            onClick={() => onSendTextCommand("shor tv cooker aawaz unclear", 0.3)}
-          >
-            <span>शोर टेस्ट • Test Noise</span>
-          </button>
+
         </form>
 
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
+        <details className="samples"><summary>उदाहरण • Sample commands</summary><div className="row">
           {samplePhrases.map((phrase) => (
             <button
               key={phrase}
@@ -336,10 +321,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               style={{ minHeight: 38, padding: "6px 12px", fontSize: "0.85rem" }}
               onClick={() => onSendTextCommand(phrase, 0.92)}
             >
-              "{phrase}"
+              आज़माएँ • Try “{phrase}”
             </button>
           ))}
-        </div>
+        </div></details>
       </div>
     </div>
   );
