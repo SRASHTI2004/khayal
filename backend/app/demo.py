@@ -6,6 +6,7 @@ import json
 from datetime import datetime, timedelta
 from sqlalchemy.orm import Session
 
+from .alerts import check_refill
 from .models import (
     AuditLog,
     DoseEvent,
@@ -102,6 +103,9 @@ def load_kamla_demo_data(db: Session, now: datetime | None = None) -> dict:
     for m in demo_meds:
         db.add(m)
     db.flush()
+
+    for medicine in demo_meds:
+        check_refill(db, medicine, datetime.fromisoformat(profile.demo_time_iso))
 
     # Seed yesterday's history for weekly summary & "last night's tablet" question
     thyro = demo_meds[2]

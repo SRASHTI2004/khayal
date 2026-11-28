@@ -45,10 +45,12 @@ def compute_weekly_summary(db: Session, now: datetime) -> WeeklySummaryOut:
     )
 
     total_scheduled = len(events)
+    elapsed = [e for e in events if e.scheduled_at <= now and e.status != "pending"]
+    elapsed_count = len(elapsed)
     taken_total = sum(1 for e in events if e.status == "taken")
     taken_on_time = sum(
         1
-        for e in events
+        for e in elapsed
         if e.status == "taken"
         and (
             e.confirmed_at is None
@@ -59,7 +61,7 @@ def compute_weekly_summary(db: Session, now: datetime) -> WeeklySummaryOut:
     skipped_count = sum(1 for e in events if e.status == "skipped")
     pending_count = sum(1 for e in events if e.status in ("pending", "due", "snoozed"))
 
-    adherence = round((taken_total / total_scheduled) * 100) if total_scheduled > 0 else 100
+    adherence = round((taken_on_time / elapsed_count) * 100) if elapsed_count else 100
 
     meds = db.query(Medicine).filter(Medicine.active.is_(True)).all()
     refill_meds = [m_out for m in meds if (m_out := to_medicine_out(m)).low_stock]
@@ -67,19 +69,20 @@ def compute_weekly_summary(db: Session, now: datetime) -> WeeklySummaryOut:
     refill_names = ", ".join(f"{m.name} ({m.stock_count} left)" for m in refill_meds) or "None"
     summary_en = (
         f"Weekly Khayal Summary ({start_str} to {end_str}): "
-        f"{taken_on_time} of {total_scheduled} doses taken on time ({adherence}% adherence), "
-        f"{missed_count} missed, {skipped_count} skipped. Refill needed: {refill_names}."
+        f"{taken_on_time} of {elapsed_count} doses taken on time ({adherence}% adherence), "
+        f"{missed_count} missed, {skipped_count} skipped, {pending_count} pending. Refill needed: {refill_names}."
     )
     refill_names_hi = ", ".join(m.name for m in refill_meds) or "koi nahi"
     summary_hi = (
-        f"Is hafte {total_scheduled} mein se {taken_on_time} dawaiyan samay par li gayin, "
-        f"{missed_count} chhoot gayin. Refill ke liye: {refill_names_hi}."
+        f"Is hafte {elapsed_count} mein se {taken_on_time} dawaiyan samay par li gayin, "
+        f"{missed_count} chhoot gayin, {pending_count} baaki hain. Refill ke liye: {refill_names_hi}."
     )
 
     return WeeklySummaryOut(
         start_date=start_str,
         end_date=end_str,
         total_scheduled=total_scheduled,
+        elapsed_count=elapsed_count,
         taken_on_time=taken_on_time,
         taken_total=taken_total,
         missed_count=missed_count,

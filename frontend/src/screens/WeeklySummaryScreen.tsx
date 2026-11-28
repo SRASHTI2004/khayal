@@ -38,7 +38,7 @@ export const WeeklySummaryScreen: React.FC<WeeklySummaryScreenProps> = ({
             समय पर ली गई • Taken on Time
           </div>
           <div style={{ fontSize: "2.4rem", fontWeight: 800, color: "#14532d" }}>
-            {summary.taken_on_time} / {summary.total_scheduled}
+            {summary.taken_on_time} / {summary.elapsed_count}
           </div>
           <div style={{ fontWeight: 700 }}>{summary.adherence_percent}% नियमितता • Adherence</div>
         </div>

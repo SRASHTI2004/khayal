@@ -5,7 +5,10 @@ from __future__ import annotations
 import re
 from datetime import datetime
 from urllib.parse import quote
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
+
+from .inventory import medicine_stock_status
 
 from .models import AuditLog, DoseEvent, FamilyContact, FamilyOutbox, Medicine, UserProfile
 from .timeutils import india_now_naive
@@ -100,34 +103,30 @@ def create_refill_alert(
     days_left: float,
     now: datetime | None = None,
 ) -> FamilyOutbox:
-    """Create a refill alert when stock falls below 5 days (deduped for today)."""
+    """Record at most one refill reminder per saved medicine, including concurrent updates."""
     ts = now or india_now_naive()
-    today_prefix = ts.strftime("%Y-%m-%d")
-    existing_today = (
-        db.query(FamilyOutbox)
-        .filter(
-            FamilyOutbox.alert_type == "refill",
-            FamilyOutbox.medicine_name == medicine.name,
-        )
-        .all()
-    )
-    for item in existing_today:
-        if item.created_at.strftime("%Y-%m-%d") == today_prefix:
-            return item
-
     parent = _parent_label(db)
     med_label = f"{medicine.name} {medicine.strength}".strip()
     message = (
         f"Refill needed for {parent}: {med_label} has only {medicine.stock_count} "
         f"tablets left (~{days_left} days remaining). Please order soon."
     )
-    return create_outbox_message(
-        db=db,
-        alert_type="refill",
-        message=message,
-        medicine_name=medicine.name,
-        now=ts,
-    )
+    recipient, phone = get_primary_contact(db)
+    stmt = insert(FamilyOutbox).values(
+        refill_medicine_id=medicine.id, recipient_name=recipient, recipient_phone=phone,
+        alert_type="refill", medicine_name=medicine.name, message=message,
+        wa_link=build_wa_link(phone, message), created_at=ts,
+    ).on_conflict_do_nothing(index_elements=["refill_medicine_id"])
+    if db.execute(stmt).rowcount:
+        db.add(AuditLog(event_type="refill_alert", medicine_name=medicine.name,
+                        status="refill", reply_text=message, created_at=ts))
+    return db.query(FamilyOutbox).filter_by(refill_medicine_id=medicine.id).one()
+
+
+def check_refill(db: Session, medicine: Medicine, now: datetime) -> None:
+    days, low = medicine_stock_status(medicine)
+    if medicine.active and low:
+        create_refill_alert(db, medicine, days, now)
 
 
 def create_medical_escalation_alert(

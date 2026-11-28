@@ -103,6 +103,7 @@ class FamilyOutbox(Base):
     __tablename__ = "family_outbox"
 
     id = Column(Integer, primary_key=True, index=True)
+    refill_medicine_id = Column(Integer, unique=True, nullable=True)
     recipient_name = Column(String(120), nullable=False)
     recipient_phone = Column(String(32), nullable=False)
     alert_type = Column(String(48), nullable=False, index=True)

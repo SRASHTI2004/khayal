@@ -37,7 +37,8 @@ def medicine_stock_status(medicine: Medicine) -> tuple[float, bool]:
     """Return (days_left, low_stock) for a Medicine ORM instance."""
     times = parse_times(medicine.times_json)
     days_left = calculate_days_left(medicine.stock_count, medicine.dose, times)
-    return days_left, is_low_stock(days_left)
+    daily_tablets = max(1, medicine.dose) * max(1, len(times))
+    return days_left, medicine.stock_count < LOW_STOCK_DAYS_THRESHOLD * daily_tablets
 
 
 def decrement_stock_for_taken_dose(medicine: Medicine) -> tuple[float, bool]:

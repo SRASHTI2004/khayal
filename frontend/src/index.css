@@ -243,6 +243,16 @@ a:focus-visible {
   border-color: #9ca3af;
 }
 
+@media (max-width: 767px) {
+  html, body { font-size: 24px; }
+  .app-shell :is(span, small, button, input, select, label, .badge, [style*="font-size: 0."]) {
+    font-size: max(1rem, 24px) !important;
+  }
+  .bottom-nav { overflow-x: auto; grid-template-columns: repeat(5, minmax(max-content, 1fr)); }
+  .nav-item { padding-inline: 10px; }
+  .app-shell { padding-bottom: 128px; }
+}
+
 @media (min-width: 768px) {
   .desktop-grid-2 {
     display: grid;

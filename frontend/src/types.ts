@@ -82,6 +82,7 @@ export interface AuditLogItem {
 export interface WeeklySummary {
   start_date: string;
   end_date: string;
+  elapsed_count: number;
   total_scheduled: number;
   taken_on_time: number;
   taken_total: number;

@@ -198,6 +198,7 @@ class VoiceResponseOut(BaseModel):
 class WeeklySummaryOut(BaseModel):
     start_date: str
     end_date: str
+    elapsed_count: int
     total_scheduled: int
     taken_on_time: int
     taken_total: int

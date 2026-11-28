@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Clock, Play, Sparkles, Volume2, RotateCcw } from "lucide-react";
 import type { UserProfile } from "../types";
 
@@ -29,9 +29,13 @@ export const TopBar: React.FC<TopBarProps> = ({
 }) => {
   const [showDemoPanel, setShowDemoPanel] = useState(false);
 
-  const formattedClock = effectiveNow
-    ? new Date(effectiveNow).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-    : "--:--";
+  const [realNow, setRealNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setRealNow(new Date()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const instant = profile?.demo_clock_enabled && effectiveNow ? new Date(effectiveNow + "+05:30") : realNow;
+  const formattedClock = instant.toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" });
 
   return (
     <header style={{ background: "#ffffff", borderBottom: "3px solid #111827", position: "sticky", top: 0, zIndex: 30 }}>
@@ -60,7 +64,8 @@ export const TopBar: React.FC<TopBarProps> = ({
                 ख़याल • Khayal
               </div>
               <div style={{ fontSize: "0.85rem", color: "#374151", fontWeight: 600 }}>
-                {profile ? `${profile.name} (${profile.age})` : "Loading..."} • {formattedClock}
+                {profile ? `${profile.name} (${profile.age})` : "Loading..."} • {formattedClock} IST
+                {profile?.demo_clock_enabled && <span className="badge badge-due"><Clock /> Demo clock on</span>}
               </div>
             </div>
           </div>

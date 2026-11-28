@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from .alerts import (
+    check_refill,
     create_medical_escalation_alert,
     create_refill_alert,
     create_weekly_summary_alert,
@@ -192,14 +193,17 @@ def advance_demo_clock(payload: DemoClockAdvanceIn, db: Session = Depends(get_db
         profile.demo_clock_enabled = payload.enable
 
     current = get_effective_now(db)
-    if payload.set_iso:
+    if payload.enable is False:
+        new_now = current
+    elif payload.set_iso:
         new_now = datetime.fromisoformat(payload.set_iso).replace(tzinfo=None)
         profile.demo_clock_enabled = True
     else:
         profile.demo_clock_enabled = True
         new_now = current + timedelta(minutes=payload.minutes)
 
-    profile.demo_time_iso = new_now.isoformat()
+    if profile.demo_clock_enabled:
+        profile.demo_time_iso = new_now.isoformat()
     db.commit()
 
     eval_res = evaluate_reminders(db, now=new_now)
@@ -219,7 +223,7 @@ def advance_demo_clock(payload: DemoClockAdvanceIn, db: Session = Depends(get_db
 
     return {
         "demo_clock_enabled": profile.demo_clock_enabled,
-        "demo_time_iso": profile.demo_time_iso,
+        "demo_time_iso": new_now.isoformat(),
         "newly_due": [_to_dose_out(e) for e in eval_res["newly_due"]],
         "louder_repeats": [_to_dose_out(e) for e in eval_res["louder_repeats"]],
         "repeat_reminders": [_to_dose_out(e) for e in eval_res["repeat_reminders"]],
@@ -251,6 +255,7 @@ def create_medicine(payload: MedicineIn, db: Session = Depends(get_db)):
     db.add(med)
     db.flush()
     now = get_effective_now(db)
+    check_refill(db, med, now)
     db.add(
         AuditLog(
             event_type="medicine_added",
@@ -291,6 +296,7 @@ def update_medicine(medicine_id: int, payload: MedicineUpdate, db: Session = Dep
         med.aliases = payload.aliases
     if payload.active is not None:
         med.active = payload.active
+    check_refill(db, med, get_effective_now(db))
     db.commit()
     db.refresh(med)
     return to_medicine_out(med)
@@ -301,6 +307,8 @@ def delete_medicine(medicine_id: int, db: Session = Depends(get_db)):
     med = db.query(Medicine).filter(Medicine.id == medicine_id).first()
     if not med:
         raise HTTPException(status_code=404, detail="Medicine not found")
+    # SQLite can reuse a deleted row ID. Keep the historical message, release its key.
+    db.query(FamilyOutbox).filter_by(refill_medicine_id=med.id).update({"refill_medicine_id": None})
     db.delete(med)
     db.commit()
     return {"deleted": True}
@@ -578,7 +586,7 @@ def process_voice(payload: VoiceInputIn, db: Session = Depends(get_db)):
             if chosen is not None:
                 action = pending_d.get("action", "dose_taken")
                 if action == "refill_stock":
-                    cnt = int(pending_d.get("stock_count") or 10)
+                    cnt = int(pending_d.get("stock_count", 10))
                     days_left, low_stock = set_medicine_stock(chosen, cnt)
                     if low_stock:
                         create_refill_alert(db, chosen, days_left, now=now)
@@ -618,6 +626,7 @@ def process_voice(payload: VoiceInputIn, db: Session = Depends(get_db)):
             )
             db.add(med)
             db.flush()
+            check_refill(db, med, now)
             db.add(
                 AuditLog(
                     event_type="medicine_added",
