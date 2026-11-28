@@ -27,6 +27,15 @@ def test_rule_parser_does_not_guess_missing_setup_details():
     assert set(res.missing_setup_fields) == {"dose", "exact time"}
 
 
+def test_setup_rejects_invalid_times_and_preserves_each_explicit_daypart():
+    for time in ["25:99", "9 baje", "subah 8 baje twice daily"]:
+        assert "exact time" in parse_with_rules(f"Dolo 650, one tablet {time} after food").missing_setup_fields
+    mixed = parse_with_rules("Dolo 650, one tablet subah 8 baje aur raat 9 baje after food")
+    assert mixed.times == ["08:00", "21:00"]
+    assert parse_with_rules("Dolo 650, one tablet at 12 am after food").times == ["00:00"]
+    assert "dose" in parse_with_rules("Dolo 650, 15 tablets at 09:00 after food").missing_setup_fields
+
+
 def test_gemini_cannot_fill_missing_regimen_details(monkeypatch):
     from backend.app import parser
 
@@ -50,6 +59,17 @@ def test_gemini_cannot_fill_missing_regimen_details(monkeypatch):
 def test_rule_parser_noise_low_confidence_never_guesses():
     res = parse_with_rules("Telma le li", confidence=0.35)
     assert res.intent == "noise_unclear"
+
+
+def test_rule_parser_requires_an_unambiguous_confirmation():
+    for transcript in ["Yes, don't save", "No, okay", "Will you save it?"]:
+        assert not parse_with_rules(transcript, has_pending_setup=True).intent.startswith("confirm_")
+    assert parse_with_rules("हाँ।", has_pending_setup=True).intent == "confirm_yes"
+    assert parse_with_rules("नहीं।", has_pending_setup=True).intent == "confirm_no"
+    assert parse_with_rules("I haven't taken Telma", has_active_reminder=True).intent == "unknown"
+    assert parse_with_rules("Telma नहीं ली", has_active_reminder=True).intent == "unknown"
+    assert parse_with_rules("हाँ", has_active_reminder=True).intent == "unknown"
+    assert parse_with_rules("ले ली।", has_active_reminder=True).intent == "dose_taken"
 
 
 def test_rule_parser_medical_advice_guardrail():
@@ -103,6 +123,14 @@ def test_api_end_to_end_works_with_no_gemini_key(tmp_path, monkeypatch):
     # Not saved yet!
     assert len(client.get("/api/medicines").json()) == 4
 
+    invalid_draft = client.post("/api/voice/process", json={"transcript": "Haan", "pending_setup": {"name": "Dolo"}})
+    assert invalid_draft.status_code == 422
+    mixed_reply = client.post(
+        "/api/voice/process", json={"transcript": "Yes, don't save", "pending_setup": v1["pending_setup"]}
+    ).json()
+    assert mixed_reply["needs_confirmation"]
+    assert len(client.get("/api/medicines").json()) == 4
+
     invalid_manual_create = client.post("/api/medicines", json={"name": "Unknown"})
     assert invalid_manual_create.status_code == 422
 
@@ -140,6 +168,16 @@ def test_api_end_to_end_works_with_no_gemini_key(tmp_path, monkeypatch):
     assert incomplete["pending_setup"] is None
     assert "save nahi hua" in incomplete["reply_text"]
     assert len(client.get("/api/medicines").json()) == 6
+
+    assert client.post("/api/demo/clock", json={"minutes": 1}).status_code == 200
+    telma = next(d for d in client.get("/api/today").json()["events"] if d["medicine_name"] == "Telma")
+    for transcript in ["Randompill le li", "I haven't taken Telma", "Yes"]:
+        uncertain = client.post(
+            "/api/voice/process", json={"transcript": transcript, "active_dose_event_id": telma["id"]}
+        ).json()
+        assert uncertain["intent"] in {"medicine_not_found", "unknown"}
+    unchanged = next(d for d in client.get("/api/today").json()["events"] if d["id"] == telma["id"])
+    assert unchanged["status"] == telma["status"] == "due"
 
     # Hinglish BP wali tablet le li -> matches Telma and decrements stock
     v3 = client.post(

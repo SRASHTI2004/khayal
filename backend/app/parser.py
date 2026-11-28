@@ -55,6 +55,16 @@ WORD_NUMBERS = {
     "paanch sau": 500,
 }
 
+DOSE_REPLIES = {
+    "dose_taken": {"le li", "leli", "kha li", "khali", "le liya", "taken", "took", "done", "had my", "ले ली", "खा ली", "ले लिया"},
+    "dose_snooze": {"baad mein", "baad me", "thodi der", "snooze", "later", "remind later", "15 minute", "बाद में"},
+    "dose_skip": {"nahi leni", "nahi lena", "skip", "mat do", "don't want", "not taking", "नहीं लेनी", "नहीं लेना"},
+}
+
+
+def normalize_reply(text: str) -> str:
+    return " ".join(text.lower().replace("’", "'").strip(" .,!।").split())
+
 TIME_WORD_HOURS = {
     "ek": 1,
     "one": 1,
@@ -140,56 +150,50 @@ def _replace_number_words(text: str) -> str:
 
 def _extract_times_and_food(low: str) -> tuple[list[str], str]:
     times: list[str] = []
-    food = "after breakfast"
+    food = ""
 
     # Food instructions
     if any(k in low for k in ["khali pet", "empty stomach", "nashte se pehle", "before breakfast"]):
         food = "before breakfast"
-    elif any(k in low for k in ["khane se pehle", "before meal", "before food", "before dinner", "before lunch"]):
+    elif "before dinner" in low:
+        food = "before dinner"
+    elif "before lunch" in low:
+        food = "before lunch"
+    elif any(k in low for k in ["khane se pehle", "before meal", "before food"]):
         food = "before meals"
     elif any(k in low for k in ["nashte ke baad", "after breakfast", "nashta ke baad"]):
         food = "after breakfast"
-    elif any(k in low for k in ["sone se pehle", "bedtime", "raat ko khane ke baad", "after dinner"]):
+    elif any(k in low for k in ["raat ko khane ke baad", "after dinner"]):
         food = "after dinner"
-    elif any(k in low for k in ["khane ke baad", "after meals", "after food", "dono time"]):
+    elif any(k in low for k in ["khane ke baad", "after meals", "after food"]):
         food = "after meals"
 
     # Explicit HH:MM or "9 baje" / "9 pm"
     replaced = _replace_number_words(low)
-    explicit_matches = re.findall(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|baje)?\b", replaced)
-    for hh_s, mm_s, period in explicit_matches:
+    explicit_matches = re.findall(
+        r"\b(?:(subah|dopahar|shaam|raat)\s+)?(\d{1,2})(?::(\d{1,2}))?\s*(am|pm|baje)?\b", replaced
+    )
+    for daypart, hh_s, mm_s, period in explicit_matches:
+        if not period and not mm_s:
+            continue
         hh = int(hh_s)
         mm = int(mm_s) if mm_s else 0
-        if period in ("am", "pm", "baje") or mm_s:
-            if hh > 23 or mm > 59:
-                continue
-            if period == "pm" and hh < 12:
+        if hh > 23 or mm > 59 or len(mm_s) == 1:
+            return [], food
+        if period in ("am", "pm"):
+            if not 1 <= hh <= 12:
+                return [], food
+            hh = hh % 12 + (12 if period == "pm" else 0)
+        elif period == "baje":
+            if not daypart and not mm_s and hh <= 12:
+                return [], food
+            if daypart in ("dopahar", "shaam", "raat") and hh < 12:
                 hh += 12
-            elif period == "baje" and any(k in low for k in ["raat", "shaam", "night", "evening"]) and hh < 12:
-                hh += 12
-            t_str = f"{hh:02d}:{mm:02d}"
-            if t_str not in times:
-                times.append(t_str)
-
-    if not times:
-        if any(k in low for k in ["twice", "do baar", "two times", "subah shaam", "subah aur raat", "morning and night"]):
-            times = ["08:30", "20:30"]
-            if food == "after breakfast":
-                food = "after meals"
-        else:
-            if any(k in low for k in ["subah", "morning", "nashte", "nashta", "breakfast"]):
-                times.append("07:00" if food == "before breakfast" else "08:00")
-            if any(k in low for k in ["dopahar", "afternoon", "lunch"]):
-                times.append("13:30")
-            if any(k in low for k in ["shaam", "evening"]):
-                times.append("18:30")
-            if any(k in low for k in ["raat", "night", "dinner", "sone"]):
-                times.append("21:30")
-                if food == "after breakfast":
-                    food = "after dinner"
-
-    if not times:
-        times = ["08:00"]
+            elif daypart == "raat" and hh == 12:
+                hh = 0
+        t_str = f"{hh:02d}:{mm:02d}"
+        if t_str not in times:
+            times.append(t_str)
     return times, food
 
 
@@ -199,10 +203,10 @@ def _extract_setup_fields(transcript: str) -> tuple[str, str, int, list[str], st
     times, food = _extract_times_and_food(low)
 
     # Dose extraction: e.g., "2 goli", "2 tablets"
-    dose = 1
+    dose = 0
     dose_match = re.search(r"\b(\d+)\s*(?:goli|goliya|goliyan|tablet|tablets|pill|pills)\b", replaced)
     if dose_match:
-        dose = max(1, min(6, int(dose_match.group(1))))
+        dose = int(dose_match.group(1))
 
     # Strength extraction: first number not immediately followed by goli/tablet/baje
     strength = ""
@@ -281,13 +285,13 @@ def parse_with_rules(
         return ParsedVoiceIntent(intent="medical_advice", detected_user_lang=user_lang)
 
     # 3. Confirmation yes / no when waiting on setup or disambiguation
-    yes_words = {"haan", "han", "yes", "ha", "sahi", "theek", "ok", "okay", "save", "ji", "ji haan", "bhej do", "bhejo"}
-    no_words = {"nahi", "no", "na", "galat", "cancel", "mat", "mat bhejo"}
-    clean_words = set(re.findall(r"[a-z]+", low))
+    reply = normalize_reply(text)
+    yes_replies = {"haan", "han", "yes", "ji haan", "haan ji", "yes save", "haan bhej do", "हाँ", "हां", "जी हाँ", "हाँ भेज दो"}
+    no_replies = {"nahi", "nahin", "no", "cancel", "mat bhejo", "नहीं", "नही", "मत भेजो"}
     if has_pending_setup or has_pending_disambiguation:
-        if clean_words & yes_words and not (clean_words & {"le", "li", "leni"}):
+        if reply in yes_replies:
             return ParsedVoiceIntent(intent="confirm_yes", medicine_query=text, detected_user_lang=user_lang)
-        if clean_words & no_words and not (clean_words & {"nahi leni"}):
+        if reply in no_replies:
             return ParsedVoiceIntent(intent="confirm_no", medicine_query=text, detected_user_lang=user_lang)
 
     # 4. Questions (Step 4)
@@ -314,15 +318,11 @@ def parse_with_rules(
             )
 
     # 6. Dose reminder responses (Step 2)
-    if any(p in low for p in ["nahi leni", "nahi lena", "skip", "mat do", "don't want", "not taking"]):
-        return ParsedVoiceIntent(intent="dose_skip", medicine_query=text, detected_user_lang=user_lang)
-    if any(p in low for p in ["baad mein", "baad me", "thodi der", "snooze", "later", "remind later", "15 minute"]):
-        return ParsedVoiceIntent(intent="dose_snooze", medicine_query=text, detected_user_lang=user_lang)
-    if any(p in low for p in ["le li", "leli", "kha li", "khali", "le liya", "taken", "took", "done", "had my"]):
-        return ParsedVoiceIntent(intent="dose_taken", medicine_query=text, detected_user_lang=user_lang)
-
-    if has_active_reminder and clean_words & yes_words:
-        return ParsedVoiceIntent(intent="dose_taken", medicine_query=text, detected_user_lang=user_lang)
+    for action, phrases in DOSE_REPLIES.items():
+        if action != "dose_skip" and re.search(r"\b(?:not|never|no|nahi|nahin|haven't|didn't|don't)\b|नहीं|नही|मत", reply):
+            continue
+        if "?" not in reply and any(re.search(rf"(?<!\S){re.escape(phrase)}(?!\S)", reply) for phrase in phrases):
+            return ParsedVoiceIntent(intent=action, medicine_query=text, detected_user_lang=user_lang)
 
     # 7. Setup new medicine (Step 1): contains schedule/frequency/food/strength cues
     setup_cues = [
@@ -332,32 +332,15 @@ def parse_with_rules(
     if sum(1 for c in setup_cues if c in low) >= 1 and not any(q in low for q in ["?", "kaun", "what", "which", "whether"]):
         med_name, strength, dose, times, food = _extract_setup_fields(text)
         if med_name:
-            explicit_food = any(
-                cue in low
-                for cue in (
-                    "khali pet", "empty stomach", "nashte se pehle", "before breakfast",
-                    "khane se pehle", "before meal", "before food", "before dinner", "before lunch",
-                    "nashte ke baad", "after breakfast", "nashta ke baad", "sone se pehle",
-                    "bedtime", "raat ko khane ke baad", "after dinner", "khane ke baad",
-                    "after meals", "after food",
-                )
-            )
-            replaced = _replace_number_words(low)
-            explicit_time = bool(
-                re.search(r"\b\d{1,2}:\d{2}\b", replaced)
-                or re.search(r"\b(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|ek|do|teen|chaar|paanch|chhe|saat|aath|nau|das|gyarah|barah)\s*(?:am|pm|baje)\b", replaced)
-            )
-            explicit_dose = bool(
-                re.search(r"\b(?:\d+|one|two|three|four|five|six|ek|do|teen|chaar|paanch|chhe|saat)\s*(?:goli|goliya|goliyan|tablet|tablets|pill|pills)\b", replaced)
-            )
             missing = []
             if not strength:
                 missing.append("strength")
-            if not explicit_dose:
+            if not 1 <= dose <= 10:
                 missing.append("dose")
-            if not explicit_time:
+            twice_daily = any(cue in low for cue in ("twice", "do baar", "two times", "subah shaam", "subah aur raat", "morning and night"))
+            if not times or (twice_daily and len(times) != 2):
                 missing.append("exact time")
-            if not explicit_food:
+            if not food:
                 missing.append("food instruction")
             if missing:
                 return ParsedVoiceIntent(
@@ -472,7 +455,7 @@ def parse_voice_utterance(
             missing_setup_fields=["name", "strength", "dose", "exact time", "food instruction"],
             detected_user_lang=rule_res.detected_user_lang,
         )
-    if gemini_res is not None and gemini_res.intent != "unknown":
+    if gemini_res is not None and gemini_res.intent not in {"unknown", *DOSE_REPLIES}:
         return gemini_res
 
     return rule_res

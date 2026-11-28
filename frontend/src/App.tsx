@@ -136,8 +136,9 @@ export function App() {
     };
   }, [announceReminder, modalEvent]);
 
-  const activeDueEvent =
-    todayEvents.find((e) => e.status === "due" || e.status === "snoozed") || null;
+  const dueEvents = todayEvents.filter((e) => e.status === "due" || e.status === "snoozed");
+  const activeDueEvent = dueEvents.find((e) => e.id === lastResponse?.active_dose_event?.id)
+    ?? (dueEvents.length === 1 ? dueEvents[0] : null);
 
   const handleVoiceTranscript = useCallback(
     async (transcript: string, confidence = 0.9) => {
@@ -150,7 +151,7 @@ export function App() {
       const res = await api.processVoice({
         transcript,
         confidence,
-        active_dose_event_id: modalEvent?.id ?? activeDueEvent?.id,
+        active_dose_event_id: modalEvent?.id,
         pending_setup: pendingSetup,
         pending_disambiguation: pendingDisambiguation,
       });
@@ -165,7 +166,7 @@ export function App() {
       }
       await refreshAll();
     },
-    [activeDueEvent?.id, clearDemoTimers, lastResponse, modalEvent?.id, pendingDisambiguation, pendingSetup, refreshAll]
+    [clearDemoTimers, lastResponse, modalEvent?.id, pendingDisambiguation, pendingSetup, refreshAll]
   );
 
   const handleMicTap = () => {
@@ -279,7 +280,7 @@ export function App() {
     }
     if (res.family_alerts_count > 0) {
       setModalEvent(null);
-      speakText("Parivar ko WhatsApp alert outbox mein bhej diya gaya hai.", "hi");
+      speakText("Family Outbox mein reminder save ho gaya hai.", "hi");
     }
     await refreshAll();
   };
@@ -323,7 +324,7 @@ export function App() {
     scheduleStep(14000, "Step 3/6: +15m (08:15) — Repeat Reminder 1 of 3", 13);
     scheduleStep(22000, "Step 4/6: +15m (08:30) — Repeat Reminder 2 of 3", 15);
     scheduleStep(30000, "Step 5/6: +15m (08:45) — Repeat Reminder 3 of 3", 15);
-    scheduleStep(40000, "Step 6/6: +60m (09:45) — Family Outbox Alert Sent!", 60, true);
+    scheduleStep(40000, "Step 6/6: +60m (09:45) — Family Outbox Alert Created", 60, true);
   };
 
   const handleReadHomeScreen = () => {

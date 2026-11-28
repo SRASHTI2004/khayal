@@ -210,8 +210,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             <button type="button" className="btn btn-outline" onClick={onOpenStripCamera}>
               <Camera size={22} />
               <div className="bilingual-btn">
-                <span className="bilingual-hi">पत्ता कैमरा को दिखाएँ</span>
-                <span className="bilingual-en">Show Strip Photo (Confirm Spelling)</span>
+                <span className="bilingual-hi">दवाई के पत्ते की फोटो जोड़ें</span>
+                <span className="bilingual-en">Attach Strip Photo</span>
               </div>
             </button>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>

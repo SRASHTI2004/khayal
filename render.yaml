@@ -8,4 +8,5 @@ services:
       - key: PORT
         value: "3000"
       - key: KHAYAL_DB_PATH
+        # Render Free has ephemeral storage. Keep this deployment on sample data.
         value: /tmp/khayal/khayal.db

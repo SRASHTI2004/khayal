@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from .alerts import (
@@ -19,7 +20,7 @@ from .demo import load_kamla_demo_data
 from .inventory import parse_times, set_medicine_stock
 from .matcher import match_saved_medicine
 from .models import AuditLog, DoseEvent, FamilyContact, FamilyOutbox, Medicine, UserProfile
-from .parser import parse_voice_utterance
+from .parser import DOSE_REPLIES, normalize_reply, parse_voice_utterance
 from .scheduler import (
     ensure_daily_schedule,
     evaluate_reminders,
@@ -452,18 +453,15 @@ def process_voice(payload: VoiceInputIn, db: Session = Depends(get_db)):
     saved_meds = db.query(Medicine).filter(Medicine.active.is_(True)).all()
     saved_names = [m.name for m in saved_meds]
 
-    active_event = None
+    today_str = now.date().isoformat()
+    due_events = db.query(DoseEvent).filter(
+        DoseEvent.dose_date == today_str, DoseEvent.status.in_(["due", "snoozed"])
+    )
     if payload.active_dose_event_id:
-        active_event = db.query(DoseEvent).filter(DoseEvent.id == payload.active_dose_event_id).first()
-    if active_event is None:
-        # Check if any dose is currently due today
-        today_str = now.date().isoformat()
-        active_event = (
-            db.query(DoseEvent)
-            .filter(DoseEvent.dose_date == today_str, DoseEvent.status.in_(["due", "snoozed"]))
-            .order_by(DoseEvent.scheduled_at.asc())
-            .first()
-        )
+        active_event = due_events.filter(DoseEvent.id == payload.active_dose_event_id).first()
+    else:
+        candidates = due_events.limit(2).all()
+        active_event = candidates[0] if len(candidates) == 1 else None
 
     parsed = parse_voice_utterance(
         transcript=payload.transcript,
@@ -562,9 +560,9 @@ def process_voice(payload: VoiceInputIn, db: Session = Depends(get_db)):
                 create_medical_escalation_alert(db, pending_d.get("question", payload.transcript), now=now)
                 db.commit()
                 msg = (
-                    "Okay, I have sent a message to your son's outbox."
+                    "I saved a message in the Family Outbox for you to share."
                     if lang == "en"
-                    else "Theek hai, maine aapke bete ke liye message bhej diya hai."
+                    else "Family Outbox mein message save hai. Aap ise share kar sakte hain."
                 )
                 return VoiceResponseOut(intent="family_messaged", reply_text=msg, reply_lang=lang, spoken_text=msg)
             if parsed.intent == "confirm_no":
@@ -612,18 +610,11 @@ def process_voice(payload: VoiceInputIn, db: Session = Depends(get_db)):
     if payload.pending_setup:
         draft = dict(payload.pending_setup)
         if parsed.intent == "confirm_yes":
-            med = Medicine(
-                name=draft["name"],
-                strength=draft.get("strength", ""),
-                dose=int(draft.get("dose", 1)),
-                dose_unit=draft.get("dose_unit", "tablet"),
-                times_json=json.dumps(draft.get("times", ["08:00"])),
-                food_instruction=draft.get("food_instruction", "after breakfast"),
-                stock_count=int(draft.get("stock_count", 15)),
-                photo=draft.get("photo"),
-                aliases=draft.get("aliases", ""),
-                active=True,
-            )
+            try:
+                details = MedicineIn.model_validate(draft)
+            except ValidationError as exc:
+                raise HTTPException(status_code=422, detail="Medicine setup draft is incomplete or invalid") from exc
+            med = Medicine(**details.model_dump(exclude={"times"}), times_json=json.dumps(details.times), active=True)
             db.add(med)
             db.flush()
             check_refill(db, med, now)
@@ -791,8 +782,8 @@ def process_voice(payload: VoiceInputIn, db: Session = Depends(get_db)):
             return _execute_dose_action_for_medicine(
                 db, m_res.medicine, parsed.intent, now, payload.transcript, payload.confidence, lang
             )
-        # If no medicine named explicitly, act on active reminder if present
-        if active_event is not None:
+        # A short reply may target the open reminder. Never substitute it for an unknown name.
+        if active_event is not None and normalize_reply(payload.transcript) in DOSE_REPLIES[parsed.intent]:
             return _execute_dose_action_on_event(
                 db, active_event, parsed.intent, now, payload.transcript, payload.confidence, lang
             )
@@ -839,8 +830,8 @@ def process_voice(payload: VoiceInputIn, db: Session = Depends(get_db)):
             "strength": parsed.strength,
             "dose": parsed.dose,
             "dose_unit": "tablet",
-            "times": parsed.times or ["08:00"],
-            "food_instruction": parsed.food_instruction or "after breakfast",
+            "times": parsed.times,
+            "food_instruction": parsed.food_instruction,
             "stock_count": 15,
         }
         times_hi = _format_times_hi(draft["times"])
@@ -849,13 +840,13 @@ def process_voice(payload: VoiceInputIn, db: Session = Depends(get_db)):
         if lang == "en":
             msg = (
                 f"I heard: {draft['dose']} tablet {draft['name']}{strength_part}, daily at {', '.join(draft['times'])}, "
-                f"{draft['food_instruction']}. Please show the strip to the camera to confirm spelling. "
+                f"{draft['food_instruction']}. Check the name against your medicine strip. "
                 "Is this correct? Say Yes to save or No to cancel."
             )
         else:
             msg = (
                 f"Maine suna: {draft['dose']} goli {draft['name']}{strength_part}, roz {times_hi}, {food_hi}. "
-                "Spelling pakki karne ke liye patta camera ko dikhayein. Kya yeh sahi hai? Haan ya Nahi bolein."
+                "Patte par dawai ka naam mila lein. Kya yeh sahi hai? Haan ya Nahi bolein."
             )
         return VoiceResponseOut(
             intent="setup_medicine",
@@ -900,7 +891,7 @@ def _execute_dose_action_for_medicine(
         .filter(
             DoseEvent.medicine_id == medicine.id,
             DoseEvent.dose_date == today_str,
-            DoseEvent.status.in_(["due", "snoozed", "pending"]),
+            DoseEvent.status.in_(["due", "snoozed"]),
         )
         .order_by(DoseEvent.scheduled_at.asc())
         .first()
