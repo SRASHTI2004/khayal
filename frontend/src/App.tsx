@@ -21,6 +21,7 @@ import type {
   WeeklySummary,
 } from "./types";
 import { playGentleChime, speakText, startVoiceCapture } from "./utils/speech";
+import { formatFoodLabel, formatStatusLabel } from "./utils/i18n";
 
 export function App() {
   const [tab, setTab] = useState<TabId>("home");
@@ -36,42 +37,102 @@ export function App() {
   const [error, setError] = useState("");
   const [confidence, setConfidence] = useState<number | null>(null);
   const reportError = () => setError("जानकारी अपडेट नहीं हुई • Could not update Khayal. Check the connection and retry.");
-  const [listening, setListening] = useState(false);
+  const [capture, setCapture] = useState<"idle" | "starting" | "listening">("idle");
+  const [processing, setProcessing] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [voiceError, setVoiceError] = useState("");
+  const voiceRequestRef = useRef(false);
+  const captureActive = useRef(false);
+  const speechVersion = useRef(0);
+  const navigationVersion = useRef(0);
+  const audioBusy = useRef(false);
+  const stopAudioRef = useRef<(() => void) | null>(null);
+  const reminderReplyRef = useRef<number | undefined>();
+  const modalRef = useRef<DoseEvent | null>(null);
+  const profileRef = useRef<UserProfile | null>(null);
+  const stopSpeech = useCallback(() => {
+    speechVersion.current += 1;
+    stopAudioRef.current?.();
+    stopAudioRef.current = null;
+    audioBusy.current = false;
+    setSpeaking(false);
+  }, []);
+
+  const speakReply = useCallback((text: string, lang: string, louder = false, chime = false) => {
+    if (captureActive.current) return;
+    stopSpeech();
+    const version = speechVersion.current;
+    audioBusy.current = true;
+    const play = () => {
+      if (version !== speechVersion.current || captureActive.current) return;
+      stopAudioRef.current = speakText(text, lang, {
+        louder,
+        onStart: () => { if (version === speechVersion.current) setSpeaking(true); },
+        onEnd: () => {
+          if (version !== speechVersion.current) return;
+          audioBusy.current = false;
+          setSpeaking(false);
+        },
+      });
+    };
+    if (chime) {
+      const stopChime = playGentleChime();
+      const timer = window.setTimeout(() => { stopChime(); play(); }, 1100);
+      stopAudioRef.current = () => { window.clearTimeout(timer); stopChime(); };
+    } else play();
+  }, [stopSpeech]);
   const stopListeningRef = useRef<(() => void) | null>(null);
   const [lastHeard, setLastHeard] = useState("");
   const [lastResponse, setLastResponse] = useState<VoiceResponse | null>(null);
   const [pendingSetup, setPendingSetup] = useState<Record<string, unknown> | null>(null);
   const [pendingDisambiguation, setPendingDisambiguation] = useState<Record<string, unknown> | null>(null);
 
-  const [modalEvent, setModalEvent] = useState<DoseEvent | null>(null);
+  const [modalEvent, setModalEventState] = useState<DoseEvent | null>(null);
+  const setModalEvent = useCallback((event: DoseEvent | null) => {
+    modalRef.current = event;
+    setModalEventState(event);
+  }, []);
   const [modalLouder, setModalLouder] = useState(false);
 
   const [cameraTarget, setCameraTarget] = useState<{ medicineId?: number; medicineName: string } | null>(null);
   const [demoRunning, setDemoRunning] = useState(false);
   const [demoStepLabel, setDemoStepLabel] = useState("");
-  const demoTimersRef = useRef<number[]>([]);
-  const knownDoseStatesRef = useRef<Map<number, { status: string; attempt: number; louder: boolean }>>(new Map());
+  const demoRun = useRef<{ cancelled: boolean; cancelWait?: () => void } | null>(null);
+  const demoTarget = useRef<number | undefined>();
+  const reminderEpoch = useRef(0);
+  const knownDoseStatesRef = useRef<Map<number, string>>(new Map());
+  const pendingReminders = useRef(new Map<number, DoseEvent>());
 
   const clearDemoTimers = useCallback(() => {
-    demoTimersRef.current.forEach((id) => window.clearTimeout(id));
-    demoTimersRef.current = [];
+    if (demoRun.current) {
+      demoRun.current.cancelled = true;
+      demoRun.current.cancelWait?.();
+      demoRun.current = null;
+    }
+    demoTarget.current = undefined;
     setDemoRunning(false);
   }, []);
 
-  const announceReminder = useCallback(
-    (ev: DoseEvent, louder = false) => {
-      playGentleChime();
-      const lang = profile?.preferred_language === "en" ? "en" : "hi";
-      const text =
-        lang === "en"
-          ? `Namaste, it is time for ${ev.medicine_name} ${ev.strength}, ${ev.food_instruction}.`
-          : `Namaste, ${ev.medicine_name} ${ev.strength} ki dawai ka samay ho gaya hai, ${ev.food_instruction}.`;
-      window.setTimeout(() => speakText(text, lang, { louder }), 550);
-      setModalEvent(ev);
-      setModalLouder(louder);
-    },
-    [profile?.preferred_language]
-  );
+  const doseState = (ev: DoseEvent) => [ev.status, ev.reminder_attempt, ev.louder_repeated].join(":");
+  const announceReminder = useCallback((ev: DoseEvent, louder = false, replay = false) => {
+    if (!replay && (captureActive.current || voiceRequestRef.current || audioBusy.current ||
+      (modalRef.current && modalRef.current.id !== ev.id))) {
+      pendingReminders.current.set(ev.id, ev);
+      return;
+    }
+    pendingReminders.current.delete(ev.id);
+    knownDoseStatesRef.current.set(ev.id, doseState(ev));
+    const lang = profileRef.current?.preferred_language === "en" ? "en" : "hi";
+    const count = new Intl.NumberFormat(lang === "en" ? "en-IN" : "hi-IN-u-nu-deva").format(ev.dose);
+    const food = formatFoodLabel(ev.food_instruction).split(" • ");
+    const label = lang === "en" ? food[food.length - 1] : food[0];
+    const text = lang === "en"
+      ? `It is time for ${ev.medicine_name} ${ev.strength}. ${count} ${ev.dose_unit}, ${label}. Scheduled for ${ev.spoken_time_en}.`
+      : `${ev.medicine_name} ${ev.strength} की खुराक का समय है। ${count} गोली, ${label}। तय समय ${ev.spoken_time_hi}।`;
+    setModalEvent(ev);
+    setModalLouder(louder);
+    speakReply(text, lang, louder, !replay);
+  }, [setModalEvent, speakReply]);
 
   const refreshAll = useCallback(async () => {
     const [prof, today, meds, famContact, famOutbox, logs, sum] = await Promise.all([
@@ -84,6 +145,7 @@ export function App() {
       api.getWeeklySummary(),
     ]);
     setError("");
+    profileRef.current = prof;
     setProfile(prof);
     setEffectiveNow(today.effective_now);
     setTodayEvents(today.events);
@@ -92,112 +154,167 @@ export function App() {
     setOutbox(famOutbox);
     setAuditLogs(logs);
     setSummary(sum);
+    return today;
   }, []);
 
   useEffect(() => {
     refreshAll().catch(reportError);
-    return () => clearDemoTimers();
-  }, [refreshAll, clearDemoTimers]);
+    return () => {
+      navigationVersion.current += 1;
+      stopListeningRef.current?.();
+      captureActive.current = false;
+      stopSpeech();
+      clearDemoTimers();
+      pendingReminders.current.clear();
+    };
+  }, [refreshAll, clearDemoTimers, stopSpeech]);
 
   useEffect(() => {
     let stopped = false;
     let inFlight = false;
     const pollToday = async () => {
-      if (stopped || inFlight) return;
+      if (stopped || inFlight || !profileRef.current || demoRun.current) return;
       inFlight = true;
+      const epoch = reminderEpoch.current;
       try {
         const today = await api.getToday();
-        if (stopped) return;
+        if (stopped || demoRun.current || epoch !== reminderEpoch.current) return;
         const previous = knownDoseStatesRef.current;
-        const changedToDue = today.events.find((event) => {
-          const was = previous.get(event.id);
-          return event.status === "due" &&
-            (was === undefined || was.status !== "due" || event.reminder_attempt > was.attempt ||
-              (event.louder_repeated && !was.louder));
-        });
-        knownDoseStatesRef.current = new Map(today.events.map((event) => [
-          event.id,
-          { status: event.status, attempt: event.reminder_attempt, louder: event.louder_repeated },
-        ]));
+        const open = modalRef.current;
+        const dueIds = new Set(today.events.filter(event => event.status === "due").map(event => event.id));
+        for (const id of pendingReminders.current.keys()) {
+          if (!dueIds.has(id)) pendingReminders.current.delete(id);
+        }
+        for (const event of today.events) {
+          if (event.status !== "due") pendingReminders.current.delete(event.id);
+          else if (previous.get(event.id) !== doseState(event)) pendingReminders.current.set(event.id, event);
+        }
+        knownDoseStatesRef.current = new Map(today.events.map(event => [event.id, doseState(event)]));
         setEffectiveNow(today.effective_now);
         setTodayEvents(today.events);
-        if (changedToDue && !modalEvent) announceReminder(changedToDue, changedToDue.louder_repeated);
-      } catch (error) {
-        console.error("Unable to refresh today's reminders", error);
+        if (open && !today.events.some(event => event.id === open.id && event.status === "due")) {
+          stopSpeech();
+          setModalEvent(null);
+        }
+        const next = [...pendingReminders.current.values()].find(event => !modalRef.current || event.id === modalRef.current.id);
+        if (next) announceReminder(next, next.louder_repeated);
+        if (today.family_alerts_count) void refreshAll().catch(reportError);
+      } catch {
+        // A clock/network interruption must not enqueue a duplicate announcement.
       } finally {
         inFlight = false;
       }
     };
-    void pollToday();
-    const timer = window.setInterval(pollToday, 10000);
-    return () => {
-      stopped = true;
-      window.clearInterval(timer);
-    };
-  }, [announceReminder, modalEvent]);
+    const timer = window.setInterval(pollToday, 4000);
+    return () => { stopped = true; window.clearInterval(timer); };
+  }, [announceReminder, refreshAll, setModalEvent, stopSpeech]);
 
   const dueEvents = todayEvents.filter((e) => e.status === "due" || e.status === "snoozed");
   const activeDueEvent = dueEvents.find((e) => e.id === lastResponse?.active_dose_event?.id)
-    ?? (dueEvents.length === 1 ? dueEvents[0] : null);
+    ?? dueEvents.find(e => e.id === reminderReplyRef.current) ?? null;
+
+  const cancelCapture = () => {
+    captureActive.current = false;
+    stopListeningRef.current?.();
+    stopListeningRef.current = null;
+    setCapture("idle");
+  };
 
   const handleVoiceTranscript = useCallback(
-    async (transcript: string, confidence = 0.9) => {
+    async (transcript: string, confidence = 0.9, reminderId?: number) => {
+      if (voiceRequestRef.current) return;
       if (transcript === "__REPLAY_SPOKEN__" && lastResponse) {
-        speakText(lastResponse.spoken_text, lastResponse.reply_lang);
+        speakReply(lastResponse.spoken_text, lastResponse.reply_lang);
         return;
       }
+      const version = navigationVersion.current;
+      voiceRequestRef.current = true;
+      setProcessing(true);
+      setVoiceError("");
+      stopSpeech();
       setLastHeard(transcript);
       setConfidence(confidence);
-      const res = await api.processVoice({
-        transcript,
-        confidence,
-        active_dose_event_id: modalEvent?.id,
-        pending_setup: pendingSetup,
-        pending_disambiguation: pendingDisambiguation,
-      });
-      setLastResponse(res);
-      setPendingSetup(res.pending_setup);
-      setPendingDisambiguation(res.pending_disambiguation);
-      speakText(res.spoken_text, res.reply_lang);
+      try {
+        const res = await api.processVoice({
+          transcript,
+          confidence,
+          preferred_language: profileRef.current?.preferred_language,
+          active_dose_event_id: reminderId,
+          pending_setup: reminderId === undefined ? pendingSetup : null,
+          pending_disambiguation: reminderId === undefined ? pendingDisambiguation : null,
+        });
+        setLastResponse(res);
+        if (reminderId === undefined) setPendingSetup(res.pending_setup);
+        if (reminderId === undefined || res.pending_disambiguation) setPendingDisambiguation(res.pending_disambiguation);
+        if (res.updated_language && profileRef.current) {
+          const next = {...profileRef.current, preferred_language: res.updated_language};
+          profileRef.current = next;
+          setProfile(next);
+        }
 
-      if (res.intent === "dose_taken" || res.intent === "dose_snooze" || res.intent === "dose_skip") {
-        clearDemoTimers();
-        setModalEvent(null);
+        if (["dose_taken", "dose_snooze", "dose_skip"].includes(res.intent)) {
+          if (reminderId !== undefined) reminderReplyRef.current = undefined;
+          if (res.active_dose_event?.id === demoTarget.current && res.intent !== "dose_snooze") clearDemoTimers();
+          if (res.active_dose_event) pendingReminders.current.delete(res.active_dose_event.id);
+          if (!modalRef.current || res.active_dose_event?.id === modalRef.current.id) setModalEvent(null);
+        }
+        if (version === navigationVersion.current) speakReply(res.spoken_text, res.reply_lang);
+        void refreshAll().catch(reportError);
+      } catch {
+        setVoiceError("जवाब नहीं मिला। • Check your connection and try again.");
+      } finally {
+        voiceRequestRef.current = false;
+        setProcessing(false);
       }
-      await refreshAll();
     },
-    [clearDemoTimers, lastResponse, modalEvent?.id, pendingDisambiguation, pendingSetup, refreshAll]
+    [clearDemoTimers, lastResponse, pendingDisambiguation, pendingSetup, refreshAll, setModalEvent, speakReply, stopSpeech]
   );
 
-  const handleMicTap = () => {
-    if (listening) {
-      stopListeningRef.current?.();
-      setListening(false);
+  const handleMicTap = (eventId?: number) => {
+    if (voiceRequestRef.current) return;
+    if (captureActive.current) {
+      cancelCapture();
       return;
     }
-    setListening(true);
+    stopSpeech();
+    if (eventId !== undefined) reminderReplyRef.current = eventId;
+    const exactId = eventId ?? reminderReplyRef.current;
+    captureActive.current = true;
+    setCapture("starting");
+    setVoiceError("");
     setLastHeard("");
     setConfidence(null);
-    const lang = profile?.preferred_language || "hi";
     stopListeningRef.current = startVoiceCapture(
-      lang,
+      profile?.preferred_language || "hi",
       (transcript, confidence) => {
-        setListening(false);
-        handleVoiceTranscript(transcript, confidence).catch(reportError);
+        cancelCapture();
+        void handleVoiceTranscript(transcript, confidence, exactId);
       },
-      (err) => {
-        setListening(false);
-        if (err === "not_supported") {
-          speakText(
-            "Browser microphone is not supported here. Please use the text box below.",
-            lang === "en" ? "en" : "hi"
-          );
-        } else {
-          handleVoiceTranscript("", 0.2).catch(reportError);
-        }
+      (reason) => {
+        cancelCapture();
+        const message = reason === "not_supported"
+          ? "इस ब्राउज़र में माइक उपलब्ध नहीं है। • Type your request below."
+          : ["not-allowed", "service-not-allowed"].includes(reason)
+            ? "माइक की अनुमति दें। • Allow microphone access in browser settings, or type below."
+            : ["no-speech", "no_speech"].includes(reason)
+              ? "आवाज़ सुनाई नहीं दी। • Try speaking again, or type below."
+              : "माइक काम नहीं कर पाया। • Try again, or type below.";
+        setVoiceError(message);
       },
-      setLastHeard
+      setLastHeard,
+      () => setCapture("listening"),
     );
+  };
+
+  const navigate = (next: TabId) => {
+    navigationVersion.current += 1;
+    cancelCapture();
+    stopSpeech();
+    clearDemoTimers();
+    reminderReplyRef.current = undefined;
+    setModalEvent(null);
+    setTab(next);
+    window.scrollTo(0, 0);
   };
 
   const handleDoseAction = async (
@@ -205,12 +322,20 @@ export function App() {
     action: "taken" | "snooze" | "skip",
     words = ""
   ) => {
-    clearDemoTimers();
-    const res = await api.actOnDose(eventId, action, words);
+    if (voiceRequestRef.current) return;
+    cancelCapture();
+    stopSpeech();
+    voiceRequestRef.current = true;
+    let res;
+    try { res = await api.actOnDose(eventId, action, words); }
+    finally { voiceRequestRef.current = false; }
+    if (eventId === demoTarget.current && action !== "snooze") clearDemoTimers();
+    reminderReplyRef.current = undefined;
+    pendingReminders.current.delete(eventId);
     setModalEvent(null);
     const lang = profile?.preferred_language === "en" ? "en" : "hi";
     const msg = lang === "en" ? res.message_en : res.message_hi;
-    speakText(msg, lang);
+    speakReply(msg, lang);
     setLastResponse({
       intent: `dose_${action}`,
       reply_text: msg,
@@ -240,20 +365,27 @@ export function App() {
   };
 
   const handleLoadDemo = async () => {
+    cancelCapture();
+    stopSpeech();
+    setVoiceError("");
+    setLastHeard("");
+    setConfidence(null);
     clearDemoTimers();
+    pendingReminders.current.clear();
+    reminderReplyRef.current = undefined;
     setModalEvent(null);
     setPendingSetup(null);
     setPendingDisambiguation(null);
     await api.loadDemo();
     knownDoseStatesRef.current.clear();
     await refreshAll();
-    const msg =
-      "Kamla ji (72) ka demo data load ho gaya hai: Telma 40, Metformin 500, Thyronorm 50 aur Ecosprin 75.";
-    speakText(msg, "hi");
+    const lang = profileRef.current?.preferred_language === "en" ? "en" : "hi";
+    const msg = lang === "en" ? "Kamla’s demo schedule is ready." : "कमला जी की डेमो समय-सारणी तैयार है।";
+    speakReply(msg, lang);
     setLastResponse({
       intent: "demo_loaded",
       reply_text: msg,
-      reply_lang: "hi",
+      reply_lang: lang,
       spoken_text: msg,
       needs_confirmation: false,
       needs_repeat: false,
@@ -268,73 +400,101 @@ export function App() {
     });
   };
 
-  const handleAdvanceClock = async (minutes: number) => {
+  const handleAdvanceClock = async (minutes: number, target?: number) => {
     const res = await api.advanceDemoClock({ minutes });
     setEffectiveNow(res.demo_time_iso);
-    if (res.louder_repeats.length > 0) {
-      announceReminder(res.louder_repeats[0], true);
-    } else if (res.repeat_reminders.length > 0) {
-      announceReminder(res.repeat_reminders[0], false);
-    } else if (res.newly_due.length > 0) {
-      announceReminder(res.newly_due[0], false);
+    const candidates = [...res.louder_repeats, ...res.repeat_reminders, ...res.newly_due];
+    const event = target === undefined ? candidates[0] : candidates.find(dose => dose.id === target);
+    if (event && !res.missed_dose_event_ids.includes(event.id)) {
+      announceReminder(event, res.louder_repeats.some(dose => dose.id === event.id));
     }
-    if (res.family_alerts_count > 0) {
-      setModalEvent(null);
-      speakText("Family Outbox mein reminder save ho gaya hai.", "hi");
-    }
-    await refreshAll();
+    if (modalRef.current && res.missed_dose_event_ids.includes(modalRef.current.id)) setModalEvent(null);
+    const today = await refreshAll();
+    return { ...res, events: today.events };
   };
 
   const handleJumpSunday = async () => {
-    const now = new Date(effectiveNow || Date.now());
-    const daysUntilSunday = (7 - now.getDay()) % 7 || 7;
-    now.setDate(now.getDate() + daysUntilSunday);
-    now.setHours(10, 0, 0, 0);
+    cancelCapture();
+    stopSpeech();
+    const now = new Date((effectiveNow || new Date().toISOString().slice(0, 19)) + "Z");
+    const daysUntilSunday = (7 - now.getUTCDay()) % 7 || 7;
+    now.setUTCDate(now.getUTCDate() + daysUntilSunday);
+    now.setUTCHours(10, 0, 0, 0);
     await api.advanceDemoClock({ set_iso: now.toISOString().slice(0, 19) });
     await refreshAll();
     setTab("summary");
-    speakText("Ravivaar ki weekly summary parivar ke outbox mein bhej di gayi hai.", "hi");
   };
 
   const handleRunOneMinuteDemo = async () => {
-    clearDemoTimers();
-    await api.loadDemo();
-    knownDoseStatesRef.current.clear();
-    await refreshAll();
+    if (demoRun.current) return;
+    cancelCapture();
+    stopSpeech();
+    setModalEvent(null);
+    reminderReplyRef.current = undefined;
+    setPendingSetup(null);
+    setPendingDisambiguation(null);
+    pendingReminders.current.clear();
+    reminderEpoch.current += 1;
+    const run: { cancelled: boolean; cancelWait?: () => void } = {cancelled: false};
+    demoRun.current = run;
     setDemoRunning(true);
-    setDemoStepLabel("Step 1/6: 08:00 AM — Initial Reminder + Gentle Chime");
-
-    // Step 1 (0s): +1m -> 08:00 Telma 40 due
-    await handleAdvanceClock(1);
-
-    const scheduleStep = (delayMs: number, label: string, minutes: number, isFinal = false) => {
-      const id = window.setTimeout(async () => {
-        setDemoStepLabel(label);
-        await handleAdvanceClock(minutes);
-        if (isFinal) {
-          setDemoRunning(false);
-          setDemoStepLabel("Done (<1 min): Family Outbox alert created!");
+    const wait = (milliseconds: number) => new Promise<void>(resolve => {
+      const timer = window.setTimeout(resolve, milliseconds);
+      run.cancelWait = () => { window.clearTimeout(timer); resolve(); };
+    });
+    try {
+      await api.loadDemo();
+      if (run.cancelled) return;
+      knownDoseStatesRef.current.clear();
+      await refreshAll();
+      if (run.cancelled) return;
+      const initial = (await api.getToday()).events.find(dose => dose.scheduled_time === "08:00" && dose.status === "pending");
+      if (!initial) throw new Error("Demo dose unavailable");
+      demoTarget.current = initial.id;
+      const steps = [
+        [1, "Initial reminder"], [2, "Louder reminder"], [13, "First repeat"],
+        [15, "Second repeat"], [15, "Third repeat"], [60, "Checking for an unanswered reminder"],
+      ] as const;
+      let finalEvents: DoseEvent[] = [];
+      const closeCycleReminders = () => {
+        reminderEpoch.current += 1;
+        knownDoseStatesRef.current = new Map(finalEvents.map(event => [event.id, doseState(event)]));
+        pendingReminders.current.clear();
+        reminderReplyRef.current = undefined;
+        stopSpeech();
+        setModalEvent(null);
+      };
+      for (const [index, [minutes, label]] of steps.entries()) {
+        if (index) await wait(index === 5 ? 9000 : 6500);
+        while (!run.cancelled && (captureActive.current || voiceRequestRef.current || audioBusy.current)) await wait(250);
+        if (run.cancelled) return;
+        setDemoStepLabel(`Step ${index + 1}/${steps.length} · ${label}`);
+        const result = await handleAdvanceClock(minutes, initial.id);
+        if (run.cancelled) return;
+        finalEvents = result.events;
+        if (result.missed_dose_event_ids.includes(initial.id)) {
+          closeCycleReminders();
+          setDemoStepLabel("Family Outbox alert created. A WhatsApp draft is ready to review.");
           setTab("family");
+          return;
         }
-      }, delayMs);
-      demoTimersRef.current.push(id);
-    };
-
-    scheduleStep(6000, "Step 2/6: +2m (08:02) — No answer, repeating once LOUDER", 2);
-    scheduleStep(14000, "Step 3/6: +15m (08:15) — Repeat Reminder 1 of 3", 13);
-    scheduleStep(22000, "Step 4/6: +15m (08:30) — Repeat Reminder 2 of 3", 15);
-    scheduleStep(30000, "Step 5/6: +15m (08:45) — Repeat Reminder 3 of 3", 15);
-    scheduleStep(40000, "Step 6/6: +60m (09:45) — Family Outbox Alert Created", 60, true);
+      }
+      closeCycleReminders();
+      setDemoStepLabel("Demo finished. No missed-dose draft was created for this reminder.");
+    } finally {
+      if (demoRun.current === run) clearDemoTimers();
+    }
   };
 
   const handleReadHomeScreen = () => {
+    cancelCapture();
     const lang = profile?.preferred_language === "en" ? "en" : "hi";
     const dueCount = todayEvents.filter((e) => e.status === "due" || e.status === "snoozed").length;
     const text =
       lang === "en"
         ? `Namaste ${profile?.name || ""}. You have ${dueCount} medicine due right now, and ${medicines.length} medicines saved. Tap the big microphone button to speak.`
-        : `Namaste ${profile?.name || ""}. Abhi ${dueCount} dawai ka samay hai, aur kul ${medicines.length} dawaiyan save hain. Bolne ke liye bada mic button dabayein.`;
-    speakText(text, lang);
+        : `नमस्ते ${profile?.name || ""}। अभी ${dueCount} खुराकें बाकी हैं। कुल ${medicines.length} दवाएँ दर्ज हैं। बोलने के लिए माइक दबाएँ।`;
+    speakReply(text, lang);
   };
 
   const handleSaveStripPhoto = async (dataUrl: string) => {
@@ -350,53 +510,69 @@ export function App() {
 
   return (
     <div className="app-shell">
+      <a className="skip-link" href="#main-content">मुख्य भाग • Skip to content</a>
       <TopBar
         profile={profile}
         effectiveNow={effectiveNow}
         demoRunning={demoRunning}
         demoStepLabel={demoStepLabel}
-        onTestNoise={() => { setTab("home"); void handleVoiceTranscript("shor tv cooker aawaz unclear", 0.3).catch(reportError); }}
+        onTestNoise={() => { navigate("home"); void handleVoiceTranscript("shor tv cooker aawaz unclear", 0.3); }}
         onLoadDemo={() => handleLoadDemo().catch(reportError)}
         onToggleDemoClock={() =>
-          api.advanceDemoClock({ enable: !profile?.demo_clock_enabled, minutes: 0 }).then(refreshAll).catch(reportError)
+          { clearDemoTimers(); cancelCapture(); stopSpeech(); setModalEvent(null); void api.advanceDemoClock({ enable: !profile?.demo_clock_enabled, minutes: 0 }).then(refreshAll).catch(reportError); }
         }
         onAdvanceMinutes={minutes => handleAdvanceClock(minutes).catch(reportError)}
         onJumpSunday={() => handleJumpSunday().catch(reportError)}
         onRunOneMinuteDemo={() => handleRunOneMinuteDemo().catch(reportError)}
-        onToggleLanguage={(lang) =>
-          api.updateProfile({ preferred_language: lang }).then(refreshAll).catch(reportError)
-        }
+        onToggleLanguage={(lang) => {
+          cancelCapture();
+          stopSpeech();
+          void api.updateProfile({ preferred_language: lang }).then(next => {
+            profileRef.current = next;
+            setProfile(next);
+          }).catch(reportError);
+        }}
       />
 
-      <main className="container" style={{ flex: 1 }}>
+      <BottomNav
+        activeTab={tab}
+        onSelect={navigate}
+        dueCount={todayEvents.filter((e) => e.status === "due" || e.status === "snoozed").length}
+        outboxCount={outbox.length}
+      />
+
+      <main id="main-content" className="container" style={{ flex: 1 }}>
         {error && <div role="alert" className="card error">{error} <button className="btn btn-outline" onClick={() => refreshAll().catch(reportError)}>दोबारा • Retry</button></div>}
         {!profile && !error && <div role="status" className="card">लोड हो रहा है • Loading Khayal…</div>}
         {profile && tab === "home" && (
           <HomeScreen
             name={profile.name}
-            age={profile.age}
             now={effectiveNow}
             events={todayEvents}
             medicines={medicines}
             confidence={confidence}
-            listening={listening}
+            capture={capture}
+            processing={processing}
+            speaking={speaking}
+            voiceError={voiceError}
+            onNavigate={navigate}
             lastHeard={lastHeard}
             lastResponse={lastResponse}
             activeDueEvent={activeDueEvent}
             pendingSetup={pendingSetup}
             pendingDisambiguation={pendingDisambiguation}
-            onMicTap={handleMicTap}
+            onMicTap={() => handleMicTap()}
             onReadScreen={handleReadHomeScreen}
-            onSendTextCommand={(txt, conf) => handleVoiceTranscript(txt, conf).catch(reportError)}
-            onConfirmSetupYes={() => handleVoiceTranscript("Haan", 0.95).catch(reportError)}
-            onConfirmSetupNo={() => handleVoiceTranscript("Nahi", 0.95).catch(reportError)}
+            onSendTextCommand={(txt, conf) => { cancelCapture(); void handleVoiceTranscript(txt, conf, txt === "__REPLAY_SPOKEN__" ? undefined : reminderReplyRef.current); }}
+            onConfirmSetupYes={() => { cancelCapture(); void handleVoiceTranscript("Haan", 0.95); }}
+            onConfirmSetupNo={() => { cancelCapture(); void handleVoiceTranscript("Nahi", 0.95); }}
             onOpenStripCamera={() =>
               setCameraTarget({ medicineName: String(pendingSetup?.name || "Medicine") })
             }
             onDoseAction={(id, action, words) => handleDoseAction(id, action, words).catch(reportError)}
-            onSelectCandidate={(name) => handleVoiceTranscript(name, 0.95).catch(reportError)}
+            onSelectCandidate={(name) => { cancelCapture(); void handleVoiceTranscript(name, 0.95); }}
             onConfirmMessageSon={(yes) =>
-              handleVoiceTranscript(yes ? "Haan bhej do" : "Nahi", 0.95).catch(reportError)
+              { cancelCapture(); void handleVoiceTranscript(yes ? "Haan bhej do" : "Nahi", 0.95); }
             }
           />
         )}
@@ -406,13 +582,12 @@ export function App() {
             events={todayEvents}
             onDoseAction={(id, action) => handleDoseAction(id, action).catch(reportError)}
             onReadAloud={() => {
-              const summaryText = todayEvents
-                .map((e) => `${e.medicine_name} ${e.scheduled_time}, ${e.status}`)
-                .join(". ");
-              speakText(
-                summaryText || "Aaj ke liye koi dawai nahi hai.",
-                profile?.preferred_language === "en" ? "en" : "hi"
-              );
+              const lang = profile.preferred_language === "en" ? "en" : "hi";
+              const summaryText = todayEvents.map(e => {
+                const status = formatStatusLabel(e.status);
+                return `${e.medicine_name}, ${lang === "en" ? e.spoken_time_en : e.spoken_time_hi}, ${lang === "en" ? status.en : status.hi}`;
+              }).join(lang === "en" ? ". " : "। ");
+              speakReply(summaryText || (lang === "en" ? "No medicine is scheduled today." : "आज कोई दवा तय नहीं है।"), lang);
             }}
           />
         )}
@@ -420,6 +595,9 @@ export function App() {
         {profile && tab === "schedule" && (
           <ScheduleScreen
             medicines={medicines}
+            demoMode={profile.demo_clock_enabled}
+            onVoiceSetup={() => { navigate("home"); handleMicTap(); window.requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(".mic-ring")?.focus()); }}
+            onEditMedicine={async (id, data) => { await api.updateMedicine(id, data); await refreshAll(); }}
             onAddMedicine={async (data) => {
               await api.createMedicine(data);
               await refreshAll();
@@ -434,10 +612,12 @@ export function App() {
             }}
             onOpenStripCamera={(id, name) => setCameraTarget({ medicineId: id, medicineName: name })}
             onReadAloud={() => {
-              const txt = medicines
-                .map((m) => `${m.name} ${m.strength}, ${m.stock_count} tablets left`)
-                .join(". ");
-              speakText(txt || "No medicines saved.", profile?.preferred_language === "en" ? "en" : "hi");
+              const lang = profile.preferred_language === "en" ? "en" : "hi";
+              const txt = medicines.map(m => lang === "en"
+                ? `${m.name} ${m.strength}, ${m.spoken_times_en.join(" and ")}. ${m.stock_count} tablets left`
+                : `${m.name} ${m.strength}, ${m.spoken_times_hi.join(" और ")}। ${m.stock_count} गोली बची हैं`
+              ).join(lang === "en" ? ". " : "। ");
+              speakReply(txt || (lang === "en" ? "No medicines saved." : "अभी कोई दवा दर्ज नहीं है।"), lang);
             }}
           />
         )}
@@ -452,8 +632,9 @@ export function App() {
               await refreshAll();
             }}
             onReadAloud={() => {
-              const msg = outbox[0]?.message || "Parivar ke outbox mein abhi koi naya alert nahi hai.";
-              speakText(msg, profile?.preferred_language === "en" ? "en" : "hi");
+              const draft = outbox.find(item => item.actionable);
+              if (draft) speakReply(draft.current_message || draft.message, "en");
+              else speakReply(profile.preferred_language === "en" ? "There are no current family drafts." : "अभी परिवार के लिए कोई नया मसौदा नहीं है।", profile.preferred_language === "en" ? "en" : "hi");
             }}
           />
         )}
@@ -470,19 +651,14 @@ export function App() {
             }}
             onReadAloud={() => {
               if (!summary) return;
-              const lang = profile?.preferred_language === "en" ? "en" : "hi";
-              speakText(lang === "en" ? summary.summary_text_en : summary.summary_text_hi, lang);
+              const language = profile.preferred_language;
+              const text = language === "en" ? summary.spoken_summary_en
+                : language === "hinglish" ? summary.spoken_summary_hinglish : summary.spoken_summary_hi;
+              speakReply(text, language === "en" ? "en" : "hi");
             }}
           />
         )}
       </main>
-
-      <BottomNav
-        activeTab={tab}
-        onSelect={setTab}
-        dueCount={todayEvents.filter((e) => e.status === "due" || e.status === "snoozed").length}
-        outboxCount={outbox.length}
-      />
 
       {modalEvent && (
         <ReminderModal
@@ -491,13 +667,14 @@ export function App() {
           onTaken={() => handleDoseAction(modalEvent.id, "taken", "Le li").catch(reportError)}
           onSnooze={() => handleDoseAction(modalEvent.id, "snooze", "Baad mein").catch(reportError)}
           onSkip={() => handleDoseAction(modalEvent.id, "skip", "Nahi leni").catch(reportError)}
-          onSpeakReminder={() => announceReminder(modalEvent, modalLouder)}
+          onSpeakReminder={() => announceReminder(modalEvent, modalLouder, true)}
           onVoiceReply={() => {
+            if (voiceRequestRef.current) return;
             setModalEvent(null);
             setTab("home");
-            handleMicTap();
+            handleMicTap(modalEvent.id);
           }}
-          onDismiss={() => setModalEvent(null)}
+          onDismiss={() => { stopSpeech(); setModalEvent(null); }}
         />
       )}
 

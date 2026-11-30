@@ -21,6 +21,14 @@ def test_rule_parser_setup_hindi_hinglish():
     assert res.dose == 1
 
 
+def test_rule_parser_accepts_explicit_devanagari_schedule():
+    result = parse_with_rules("डोलो ६५०, एक गोली रात ९ बजे, खाने के बाद, रोज़")
+    assert result.intent == "setup_medicine"
+    assert (result.medicine_query, result.strength, result.dose) == ("डोलो", "650", 1)
+    assert result.times == ["21:00"]
+    assert result.food_instruction == "after meals"
+
+
 def test_rule_parser_does_not_guess_missing_setup_details():
     res = parse_with_rules("Telma forty, subah nashte ke baad, roz", confidence=0.92)
     assert res.intent == "setup_incomplete"
@@ -134,13 +142,30 @@ def test_api_end_to_end_works_with_no_gemini_key(tmp_path, monkeypatch):
     invalid_manual_create = client.post("/api/medicines", json={"name": "Unknown"})
     assert invalid_manual_create.status_code == 422
 
+    next_dose = client.post("/api/voice/process", json={"transcript": "When is my next medicine due?"}).json()
+    assert next_dose["intent"] == "query_next_dose"
+    assert "Telma" in next_dose["reply_text"]
+    before = client.get("/api/medicines").json()
+    stock = client.post("/api/voice/process", json={"transcript": "How many tablets of Telma 40 are left?"}).json()
+    assert stock["intent"] == "query_stock"
+    assert "Telma" in stock["reply_text"]
+    client.post("/api/voice/process", json={"transcript": "Does Telma 40 have stock left?"})
+    assert client.get("/api/medicines").json() == before
+    double = client.post("/api/voice/process", json={"transcript": "Should I take a double dose?"}).json()
+    assert double["intent"] == "medical_advice"
+
     # Confirm with haan -> now saved
     v2 = client.post(
         "/api/voice/process",
         json={"transcript": "Haan", "confidence": 0.95, "pending_setup": v1["pending_setup"]},
     ).json()
     assert v2["intent"] == "medicine_saved"
-    assert len(client.get("/api/medicines").json()) == 5
+    saved = client.get("/api/medicines").json()
+    assert len(saved) == 5
+    dolo = next(m for m in saved if m["name"] == "Dolo")
+    assert client.patch(f"/api/medicines/{dolo['id']}", json={"times": ["21:30"]}).status_code == 200
+    doses = [d for d in client.get("/api/today").json()["events"] if d["medicine_id"] == dolo["id"]]
+    assert [(d["scheduled_time"], d["status"]) for d in doses] == [("21:30", "pending")]
 
     client.post(
         "/api/medicines",
@@ -165,13 +190,13 @@ def test_api_end_to_end_works_with_no_gemini_key(tmp_path, monkeypatch):
         json={"transcript": "Aspirin 75, subah, roz", "confidence": 0.92},
     ).json()
     assert incomplete["intent"] == "setup_incomplete"
-    assert incomplete["pending_setup"] is None
-    assert "save nahi hua" in incomplete["reply_text"]
+    assert incomplete["pending_setup"]["name"] == "Aspirin"
+    assert set(incomplete["extra"]["missing_fields"]) == {"dose", "exact time", "food instruction"}
     assert len(client.get("/api/medicines").json()) == 6
 
     assert client.post("/api/demo/clock", json={"minutes": 1}).status_code == 200
     telma = next(d for d in client.get("/api/today").json()["events"] if d["medicine_name"] == "Telma")
-    for transcript in ["Randompill le li", "I haven't taken Telma", "Yes"]:
+    for transcript in ["Randompill le li", "Telma 20 le li", "I haven't taken Telma", "Maybe I took Telma", "Yes"]:
         uncertain = client.post(
             "/api/voice/process", json={"transcript": transcript, "active_dose_event_id": telma["id"]}
         ).json()

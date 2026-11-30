@@ -34,13 +34,15 @@ def load_kamla_demo_data(db: Session, now: datetime | None = None) -> dict:
     db.query(FamilyContact).delete()
     db.query(FamilyOutbox).delete()
     db.query(AuditLog).delete()
+    previous = db.query(UserProfile).first()
+    language = previous.preferred_language if previous else "hi"
     db.query(UserProfile).delete()
     db.flush()
 
     profile = UserProfile(
         name="Kamla",
         age=72,
-        preferred_language="hi",
+        preferred_language=language,
         demo_clock_enabled=True,
         demo_time_iso=datetime(today.year, today.month, today.day, 7, 59, 0).isoformat(),
     )

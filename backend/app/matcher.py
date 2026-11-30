@@ -74,7 +74,7 @@ class MatchResult:
 
 
 def _normalize(text: str) -> str:
-    cleaned = re.sub(r"[^a-z0-9\s]", " ", text.lower())
+    cleaned = re.sub(r"[^a-z0-9\u0900-\u0963\u0970-\u097f\s]", " ", text.lower().translate(str.maketrans("०१२३४५६७८९", "0123456789")))
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
@@ -119,19 +119,18 @@ def _score_medicine(spoken: str, tokens: list[str], med: Medicine) -> float:
     if not med_name_norm:
         return 0.0
 
-    # Exact substring match on full medicine name
-    if re.search(rf"\b{re.escape(med_name_norm)}\b", norm_spoken):
-        # Also verify strength if user spoke numbers and strength has numbers
-        strength_digits = re.findall(r"\d+", med.strength or "")
-        spoken_digits = re.findall(r"\d+", norm_spoken)
-        if strength_digits and spoken_digits and strength_digits[0] in spoken_digits:
-            return 1.0
+    # When the name is followed by an explicit strength, require a match.
+    named = re.search(rf"(?<!\S){re.escape(med_name_norm)}(?!\S)(?:\s+(\d+)\b(?!\s+(?:tablets?|goli|pills?)\b))?", norm_spoken)
+    if named:
+        stored_strength = re.findall(r"\d+", med.strength or "")
+        if named[1] and stored_strength:
+            return 1.0 if stored_strength[0] == named[1] else 0.0
         return 0.96
 
     # Check user-defined aliases (e.g. "bp", "sugar", "thyroid", "heart")
     alias_list = [a.strip().lower() for a in (med.aliases or "").split(",") if a.strip()]
     for alias in alias_list:
-        if re.search(rf"\b{re.escape(_normalize(alias))}\b", norm_spoken):
+        if re.search(rf"(?<!\S){re.escape(_normalize(alias))}(?!\S)", norm_spoken):
             return 0.90
 
     # Token-level fuzzy + phonetic similarity against the medicine's base name
@@ -153,7 +152,8 @@ def _score_medicine(spoken: str, tokens: list[str], med: Medicine) -> float:
 
     # Full phrase fallback
     phrase_ratio = SequenceMatcher(None, " ".join(tokens), med_full).ratio()
-    return round(max(best, phrase_ratio * 0.9), 4)
+    # Scores at or above 0.90 represent an explicit name or configured alias.
+    return min(0.89, round(max(best, phrase_ratio * 0.9), 4))
 
 
 def match_saved_medicine(
@@ -173,9 +173,12 @@ def match_saved_medicine(
     if not active_meds or not spoken_text.strip():
         return MatchResult(status="not_found", candidates=[])
 
+    norm_spoken = _normalize(spoken_text)
+    named = [med for med in active_meds if _normalize(med.name) and
+             re.search(rf"(?<!\S){re.escape(_normalize(med.name))}(?!\S)", norm_spoken)]
     tokens = _extract_candidate_tokens(spoken_text)
     scored: list[tuple[float, Medicine]] = []
-    for med in active_meds:
+    for med in named or active_meds:
         score = _score_medicine(spoken_text, tokens, med)
         if score >= min_threshold:
             scored.append((score, med))
@@ -200,7 +203,7 @@ def match_saved_medicine(
         exact_matches = [
             med
             for _, med in scored
-            if re.search(rf"\b{re.escape(_normalize(med.name))}\b", norm_spoken)
+            if re.search(rf"(?<!\S){re.escape(_normalize(med.name))}(?!\S)", norm_spoken)
         ]
         if len(exact_matches) == 1:
             return MatchResult(status="matched", medicine=exact_matches[0], candidates=[exact_matches[0]], score=top_score)

@@ -1,6 +1,6 @@
 import React, { useState } from "react";
-import { Camera, Check, Clock, Activity, Sunrise, CalendarClock, Pill, MessageSquareHeart, Mic, MicOff, Send, Volume2, X } from "lucide-react";
-import type { DoseEvent, Medicine, VoiceResponse } from "../types";
+import { ArrowDown, ArrowRight, Camera, Check, Clock, CalendarClock, CircleAlert, MessageSquareHeart, Mic, MicOff, Send, Volume2, X } from "lucide-react";
+import type { DoseEvent, Medicine, TabId, VoiceResponse } from "../types";
 import { isSpeechRecognitionSupported } from "../utils/speech";
 
 import { Waveform } from "../components/Waveform";
@@ -9,11 +9,14 @@ import { formatFoodLabel, formatTimeDisplay } from "../utils/i18n";
 interface HomeScreenProps {
   now: string;
   name: string;
-  age: number;
   events: DoseEvent[];
   medicines: Medicine[];
   confidence: number | null;
-  listening: boolean;
+  capture: "idle" | "starting" | "listening";
+  processing: boolean;
+  speaking: boolean;
+  voiceError: string;
+  onNavigate: (tab: TabId) => void;
   lastHeard: string;
   lastResponse: VoiceResponse | null;
   activeDueEvent: DoseEvent | null;
@@ -31,8 +34,8 @@ interface HomeScreenProps {
 }
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
-  now, name, age, events, medicines, confidence,
-  listening,
+  now, name, events, medicines, confidence,
+  capture, processing, speaking, voiceError, onNavigate,
   lastHeard,
   lastResponse,
   activeDueEvent,
@@ -50,17 +53,41 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 }) => {
   const [typedInput, setTypedInput] = useState("");
   const current = new Date(now + "+05:30").getTime();
-  const remaining = events.filter(e => ["pending","due","snoozed"].includes(e.status)).map(e => ({
-    name: e.medicine_name, strength: e.strength, food: e.food_instruction, time: e.scheduled_time,
+  const remaining = events.filter(e => ["pending", "due", "snoozed"].includes(e.status)).map(e => ({
+    name: e.medicine_name, strength: e.strength, dose: e.dose, unit: e.dose_unit,
+    food: e.food_instruction, time: e.status === "snoozed" && e.next_reminder_at
+      ? e.next_reminder_at.slice(11, 16) : e.scheduled_time,
     at: new Date((e.status === "snoozed" && e.next_reminder_at || e.scheduled_at) + "+05:30").getTime(),
+    tomorrow: false,
   }));
   const tomorrow = medicines.flatMap(m => m.times.map(time => ({
-    name: m.name, strength: m.strength, food: m.food_instruction, time,
-    at: new Date(now.slice(0,10) + "T" + time + ":00+05:30").getTime() + 86400000,
+    name: m.name, strength: m.strength, dose: m.dose, unit: m.dose_unit,
+    food: m.food_instruction, time,
+    at: new Date(now.slice(0, 10) + "T" + time + ":00+05:30").getTime() + 86400000,
+    tomorrow: true,
   })));
-  const next = [...remaining, ...tomorrow].sort((a,b) => a.at-b.at)[0];
-  const minutes = next ? Math.max(0, Math.ceil((next.at-current)/60000)) : 0;
+  const next = [...remaining, ...tomorrow].sort((a, b) => a.at - b.at)[0];
+  const taken = events.filter(e => e.status === "taken").length;
+  const draftReady = Boolean(pendingSetup?.name && pendingSetup.strength && pendingSetup.dose &&
+    pendingSetup.food_instruction && Array.isArray(pendingSetup.times) && pendingSetup.times.length &&
+    (!pendingSetup._times_required || pendingSetup.times.length === pendingSetup._times_required));
   const micSupported = isSpeechRecognitionSupported();
+  const state = capture !== "idle" ? capture : processing ? "processing" : speaking ? "speaking"
+    : voiceError || lastResponse?.needs_repeat ? "error"
+    : (draftReady || pendingDisambiguation) ? "confirm"
+    : lastResponse && ["medicine_saved", "dose_taken", "dose_snooze", "dose_skip", "refill_stock", "family_messaged"].includes(lastResponse.intent)
+      ? "success" : "idle";
+  const status = {
+    idle: "", starting: "माइक खुल रहा है • Starting microphone",
+    listening: "सुन रहे हैं • Listening", processing: "देख रहे हैं • Checking your request",
+    speaking: "ख़याल बोल रहा है • Khayal is speaking",
+    confirm: "पुष्टि करें • Please review and confirm",
+    success: "दर्ज हो गया • Recorded",
+    error: voiceError || "फिर कोशिश करें • Try again or type your request",
+  }[state];
+  const OrbIcon = capture !== "idle" ? MicOff : state === "success" ? Check
+    : state === "error" ? CircleAlert : state === "confirm" ? MessageSquareHeart
+    : state === "speaking" ? Volume2 : state === "processing" ? Clock : Mic;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -70,95 +97,58 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   };
 
   const samplePhrases = [
-    "Telma 40, one tablet at 8:00, after breakfast, daily",
-    "BP wali tablet le li",
-    "What medicines are due today?",
-    "Which tablet is finishing soon?",
-    "Was last night's tablet taken?",
-    "Is patte mein 4 goli bachi hain",
-    "Hindi mein boliye",
-    "Should I stop this tablet?",
+    ["आज कौन सी दवाएँ हैं?", "What medicines are scheduled today?"],
+    ["अगली दवा कब है?", "When is my next medicine due?"],
+    ["किस दवा का स्टॉक कम है?", "Which tablet is finishing soon?"],
   ];
 
   return (
     <div className="home-layout">
-      <section className="hero">
-        <div className="hero-title">
-          <div className="hero-meta"><Sunrise aria-hidden="true" /> {name} · {age} वर्ष</div>
-          <h1>सुप्रभात, {name === "Kamla" ? "कमला" : name} जी</h1>
-          <p>Suprabhat, {name} ji</p>
-        </div>
+      <header className="home-greeting">
+        <div><div className="eyebrow" lang="hi">आपका दवा साथी</div>
+          <h1>Namaste, {name} ji<span aria-hidden="true">.</span></h1>
+          <p lang="hi">नमस्ते, {name === "Kamla" ? "कमला" : name} जी</p></div>
+        {now && <div className="home-date"><CalendarClock aria-hidden="true"/>
+          {new Date(current).toLocaleDateString("en-IN", {timeZone: "Asia/Kolkata", weekday: "long", day: "numeric", month: "long"})}
+        </div>}
+      </header>
+      <section className="hero" aria-labelledby="voice-heading" data-voice-state={state}>
+        <div className="hero-title"><h2 id="voice-heading" lang="hi">मुझसे बात करें</h2><p>Talk to Khayal</p></div>
         <div className="mic-stage">
-          <button className={`mic-ring ${listening ? "listening" : ""}`} aria-pressed={listening}
-            aria-label={listening ? "रोकें • Stop listening" : "बोलें • Tap to speak"} onClick={onMicTap}>
-            {listening ? <MicOff size={46} /> : <Mic size={46} />}
-            <strong>{listening ? "रोकें" : "बोलें"}</strong><span>{listening ? "Stop listening" : "Tap to speak"}</span>
+          <button className="mic-ring" aria-pressed={capture !== "idle"}
+            aria-label={capture !== "idle" ? "रोकें • Stop listening" : "मुझसे बात करें • Talk to Khayal • Tap to speak"}
+            disabled={processing} onClick={onMicTap}>
+            <OrbIcon size={54} aria-hidden="true" strokeWidth={1.6}/>
           </button>
-          {listening && <Waveform />}
+          {speaking && <Waveform />}
         </div>
-        <div className="transcript" aria-live="polite">
-          <Activity /><div><strong>{listening ? "सुन रहे हैं • Listening" : "सुना गया • Words heard"}</strong>
-          <p>{lastHeard || (listening ? "बोलिए… • Speak now…" : "माइक दबाकर बोलें • Tap the mic to begin.")}</p>
-          {confidence !== null && <span>विश्वास • Confidence {Math.round(confidence * 100)}%</span>}</div>
-        </div>
-        {!micSupported && <p>माइक उपलब्ध नहीं है • Use the text command below.</p>}
+        <div className="orb-caption" role="status">{status || (micSupported ? "माइक दबाएँ • Tap to speak" : "माइक उपलब्ध नहीं • Type your request below")}</div>
+        <a className="btn hero-text-link" href="#text-command"><ArrowDown size={18}/> लिखें • Type instead</a>
+        {(lastHeard || confidence !== null) && <div className="transcript" aria-live="polite">
+          <strong>सुना गया • Words heard</strong><p>{lastHeard}</p>
+          {confidence !== null && <span>Confidence {Math.round(confidence * 100)}%</span>}
+        </div>}
       </section>
-      <aside className="home-side">
-        <section className="card next-card">
-          <div className="next-art" aria-hidden="true"><Sunrise size={52}/><i/><b/></div>
-          <div className="card-body"><div className="eyebrow"><CalendarClock /> अगली दवा</div>
-          <h2>Next medicine</h2>
-          {next ? <><p className="next-name"><Pill /> {next.name} {next.strength}</p>
-            <p>{formatTimeDisplay(next.time)} · {formatFoodLabel(next.food)}</p>
-            <strong className="badge badge-due"><Clock />{minutes ? `${minutes} मिनट • In ${minutes} min` : "अभी • Due now"}</strong></>
-            : <p>कोई दवा तय नहीं है • No medicine scheduled.</p>}
-          </div>
-        </section>
-        <button className="btn btn-outline read-home" onClick={onReadScreen}><Volume2/> स्क्रीन सुनें • Read Aloud</button>
-      </aside>
       <div className="voice-controls">
         {lastResponse && (
-          <div
-            style={{
-              width: "100%",
-              background: "#fffdf7",
-              borderRadius: 14,
-              padding: "14px 16px",
-              border: "2.5px solid #0f5c54",
-            }}
-          >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
-              <span style={{ fontSize: "0.85rem", fontWeight: 800, color: "#0f5c54" }}>
-                ख़याल का जवाब • Khayal Reply
-              </span>
-              <button
-                type="button"
-                className="btn btn-soft"
-                style={{ minHeight: 36, padding: "4px 10px", fontSize: "0.85rem" }}
-                onClick={() => onSendTextCommand("__REPLAY_SPOKEN__")}
-              >
-                <Volume2 size={16} />
-                <span>दोबारा सुनें • Replay</span>
-              </button>
-            </div>
-            <div style={{ fontSize: "1.22rem", fontWeight: 700, color: "#111827" }}>
-              {lastResponse.reply_text}
-            </div>
-          </div>
+          <section className="card voice-reply">
+            <div className="row between"><h2>ख़याल का जवाब • Khayal’s reply</h2>
+              <button type="button" className="btn btn-soft" disabled={processing} onClick={() => onSendTextCommand("__REPLAY_SPOKEN__")}>
+                <Volume2 size={18}/> दोबारा सुनें • Replay
+              </button></div>
+            <p lang={lastResponse.reply_lang} aria-live="polite">{lastResponse.reply_text}</p>
+          </section>
         )}
 
         {/* Noise / Low Confidence Fallback Buttons */}
-        {lastResponse?.show_noise_buttons && (
+        {(lastResponse?.show_noise_buttons || voiceError) && activeDueEvent && (
           <div style={{ width: "100%", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+            <p style={{gridColumn:"1/-1"}}>दवा • {activeDueEvent.medicine_name} {activeDueEvent.strength} · {formatTimeDisplay(activeDueEvent.scheduled_time)}</p>
             <button
               type="button"
               className="btn btn-success"
               style={{ minHeight: 68 }}
-              onClick={() =>
-                activeDueEvent
-                  ? onDoseAction(activeDueEvent.id, "taken", "Le li (button after noise)")
-                  : onSendTextCommand("le li", 0.95)
-              }
+              onClick={() => onDoseAction(activeDueEvent.id, "taken", "Le li (button after noise)")}
             >
               <Check size={24} />
               <div className="bilingual-btn">
@@ -170,11 +160,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               type="button"
               className="btn btn-amber"
               style={{ minHeight: 68 }}
-              onClick={() =>
-                activeDueEvent
-                  ? onDoseAction(activeDueEvent.id, "snooze", "Baad mein (button after noise)")
-                  : onSendTextCommand("baad mein", 0.95)
-              }
+              onClick={() => onDoseAction(activeDueEvent.id, "snooze", "Baad mein (button after noise)")}
             >
               <Clock size={24} />
               <div className="bilingual-btn">
@@ -186,26 +172,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         )}
 
         {/* Pending Setup Confirmation Card (Step 1) */}
-        {pendingSetup && (
-          <div
-            style={{
-              width: "100%",
-              background: "#fef3c7",
-              border: "2.5px solid #d97706",
-              borderRadius: 16,
-              padding: 16,
-              display: "grid",
-              gap: 12,
-            }}
-          >
-            <div style={{ fontWeight: 800, fontSize: "1.15rem" }}>
-              नई दवाई की पुष्टि • Confirm New Medicine
-            </div>
+        {pendingSetup && !draftReady && <button type="button" className="btn btn-outline" disabled={processing} onClick={onConfirmSetupNo}>रद्द करें • Cancel setup</button>}
+        {pendingSetup && draftReady && (
+          <section className="card confirm-card">
+            <h2>नई दवाई की पुष्टि • Confirm New Medicine</h2>
+            <p>Check the medicine strip and schedule before saving. You can say a correction or cancel. Voice setup starts with an estimated 15 tablets. Edit stock in Schedule.</p>
             <div style={{ fontSize: "1.05rem", fontWeight: 700 }}>
               {String(pendingSetup.name)} {String(pendingSetup.strength || "")} •{" "}
-              {String(pendingSetup.dose || 1)} tablet •{" "}
-              {Array.isArray(pendingSetup.times) ? pendingSetup.times.join(", ") : "08:00"} •{" "}
-              {String(pendingSetup.food_instruction || "")}
+              {String(pendingSetup.dose ?? "—")} tablet •{" "}
+              {Array.isArray(pendingSetup.times) ? pendingSetup.times.map(t => formatTimeDisplay(String(t))).join(", ") : "—"} •{" "}
+              {formatFoodLabel(String(pendingSetup.food_instruction || ""))}
             </div>
             <button type="button" className="btn btn-outline" onClick={onOpenStripCamera}>
               <Camera size={22} />
@@ -215,14 +191,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </div>
             </button>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-              <button type="button" className="btn btn-success" onClick={onConfirmSetupYes}>
+              <button type="button" className="btn btn-success" disabled={processing} onClick={onConfirmSetupYes}>
                 <Check size={22} />
                 <div className="bilingual-btn">
                   <span className="bilingual-hi">हाँ, सेव करें</span>
                   <span className="bilingual-en">Yes, Save</span>
                 </div>
               </button>
-              <button type="button" className="btn btn-danger" onClick={onConfirmSetupNo}>
+              <button type="button" className="btn btn-danger" disabled={processing} onClick={onConfirmSetupNo}>
                 <X size={22} />
                 <div className="bilingual-btn">
                   <span className="bilingual-hi">नहीं, रद्द करें</span>
@@ -230,7 +206,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 </div>
               </button>
             </div>
-          </div>
+          </section>
         )}
 
         {/* Ambiguity Choice Buttons (e.g. Telma vs Telsar) */}
@@ -250,6 +226,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     <span>चुनें • Select {cand}</span>
                   </button>
                 ))}
+                <button className="btn btn-outline" type="button" onClick={onConfirmSetupNo}>रद्द करें • Cancel</button>
               </div>
             </div>
           )}
@@ -264,8 +241,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             >
               <MessageSquareHeart size={20} />
               <div className="bilingual-btn">
-                <span className="bilingual-hi">बेटे को संदेश भेजें</span>
-                <span className="bilingual-en">Message Son</span>
+                <span className="bilingual-hi">परिवार के लिए ड्राफ़्ट बनाएँ</span>
+                <span className="bilingual-en">Prepare family draft</span>
               </div>
             </button>
             <button
@@ -283,49 +260,49 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         )}
       </div>
 
-      {/* Text & Noise Simulation Backup Bar */}
-      <div className="card command-card">
-        <h2>
-          लिखकर बोलें • Text command
-        </h2>
-        <form onSubmit={handleSubmit} style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <input
-            type="text"
-            value={typedInput}
-            onChange={(e) => setTypedInput(e.target.value)}
-            aria-label="आवाज़ लिखें • Text command"
-            placeholder="उदा. Telma forty, subah nashte ke baad, roz"
-            style={{
-              flex: 1,
-              minWidth: 200,
-              minHeight: 52,
-              padding: "10px 14px",
-              borderRadius: 12,
-              border: "2px solid #374151",
-              fontSize: "1rem",
-            }}
-          />
-          <button type="submit" className="btn btn-primary">
-            <Send size={20} />
-            <span>भेजें • Send</span>
-          </button>
-
+      <aside className="home-side">
+        <section className="card next-card">
+          <div className="card-body"><div className="eyebrow" lang="hi">अगली दवा</div><h2>Next medicine</h2>
+          {next ? <><p className="next-name">{next.name} {next.strength}</p>
+            <p>{next.dose} {next.unit} · {formatFoodLabel(next.food)}</p>
+            <strong className="next-time"><Clock size={20}/> {next.tomorrow ? "कल • Tomorrow · " : next.at <= current ? "अभी • Due now · " : ""}{formatTimeDisplay(next.time)}</strong></>
+            : <p>कोई दवा तय नहीं है • No medicine scheduled.</p>}
+          </div>
+          <svg className="medicine-art" viewBox="0 0 180 134" aria-hidden="true">
+            <path d="M18 103C-2 62 40 14 91 15c49 1 77 33 70 66-8 42-116 66-143 22Z" fill="#cfdfc9"/>
+            <path d="M119 41c8-16 21-24 36-22-3 16-16 25-36 22Zm0 0c9 0 22 7 25 16-13 4-23-3-25-16Z" fill="#729279"/>
+            <g transform="rotate(-30 83 70)">
+              <rect x="33" y="55" width="110" height="42" rx="21" fill="#2c5848" opacity=".15"/>
+              <rect x="30" y="48" width="110" height="42" rx="21" fill="#fff8e5" stroke="#386051" strokeWidth="2"/>
+              <path d="M85 48H51a21 21 0 0 0 0 42h34Z" fill="#b96850" stroke="#386051" strokeWidth="2"/>
+              <path d="M50 57h20" stroke="#f5cbad" strokeWidth="3" strokeLinecap="round"/>
+            </g>
+            <circle cx="127" cy="100" r="16" fill="#f6e6c8" stroke="#426853" strokeWidth="2"/><path d="m119 108 16-16" stroke="#a58864" strokeWidth="2"/>
+            <path d="M27 42v14m-7-7h14M155 61v12m-6-6h12" stroke="#517666" strokeWidth="2" strokeLinecap="round"/>
+          </svg>
+        </section>
+        <section className="card today-preview">
+          <div className="eyebrow" lang="hi">आज की प्रगति</div><h2>Today’s progress</h2>
+          <p><strong>{taken} of {events.length}</strong> doses taken</p>
+          <div className="daily-track" role="progressbar" aria-label="Doses taken today" aria-valuenow={taken} aria-valuemax={Math.max(events.length, 1)}><i style={{width: events.length ? 100 * taken / events.length + "%" : "0%"}}/></div>
+          <div className="row"><button className="btn btn-soft" onClick={() => onNavigate("today")}>आज • View today <ArrowRight size={18}/></button>
+          <button className="btn btn-outline" onClick={onReadScreen}><Volume2 size={18}/> सुनें • Read aloud</button></div>
+        </section>
+      </aside>
+      <section className="card command-card" id="text-command">
+        <h2>लिखें • Text command</h2>
+        <form className="command-form" onSubmit={handleSubmit}>
+          <input value={typedInput} onChange={e => setTypedInput(e.target.value)}
+            aria-label="लिखें • Text command" placeholder="अपना सवाल लिखें • Type your request" />
+          <button type="submit" className="btn btn-primary" disabled={processing || !typedInput.trim()}><Send size={20}/> भेजें • Send</button>
         </form>
-
-        <details className="samples"><summary>उदाहरण • Sample commands</summary><div className="row">
-          {samplePhrases.map((phrase) => (
-            <button
-              key={phrase}
-              type="button"
-              className="btn btn-soft"
-              style={{ minHeight: 38, padding: "6px 12px", fontSize: "0.85rem" }}
-              onClick={() => onSendTextCommand(phrase, 0.92)}
-            >
-              आज़माएँ • Try “{phrase}”
-            </button>
-          ))}
-        </div></details>
-      </div>
+        <div className="examples" aria-label="Example commands">
+          {samplePhrases.map(([hi, en]) => <button type="button" className="btn btn-outline" key={en}
+            disabled={processing} onClick={() => onSendTextCommand(en, 0.92)}>
+            <span><span lang="hi">{hi}</span><span>{en}</span></span><ArrowRight size={18}/>
+          </button>)}
+        </div>
+      </section>
     </div>
   );
 };

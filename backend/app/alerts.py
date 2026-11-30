@@ -153,7 +153,13 @@ def create_weekly_summary_alert(
     summary_text: str,
     now: datetime | None = None,
 ) -> FamilyOutbox:
-    """Send Sunday weekly adherence summary into FamilyOutbox."""
+    """Store a weekly draft once for the same summary and recipient."""
+    recipient, phone = get_primary_contact(db)
+    existing = db.query(FamilyOutbox).filter_by(
+        alert_type="weekly_summary", message=summary_text, recipient_name=recipient, recipient_phone=phone,
+    ).first()
+    if existing:
+        return existing
     return create_outbox_message(
         db=db,
         alert_type="weekly_summary",

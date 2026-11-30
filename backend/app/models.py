@@ -111,3 +111,11 @@ class FamilyOutbox(Base):
     message = Column(Text, nullable=False)
     wa_link = Column(Text, nullable=False)
     created_at = Column(DateTime, nullable=False, default=india_now_naive, index=True)
+
+
+class VoiceSetupReceipt(Base):
+    """Idempotency receipt for a confirmed voice draft."""
+
+    __tablename__ = "voice_setup_receipts"
+
+    token = Column(String(32), primary_key=True)

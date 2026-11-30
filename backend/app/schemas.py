@@ -96,6 +96,8 @@ class MedicineUpdate(BaseModel):
 
 
 class MedicineOut(BaseModel):
+    spoken_times_hi: list[str] = Field(default_factory=list)
+    spoken_times_en: list[str] = Field(default_factory=list)
     id: int
     name: str
     strength: str
@@ -123,6 +125,8 @@ class DoseEventOut(BaseModel):
     photo: Optional[str] = None
     dose_date: str
     scheduled_time: str
+    spoken_time_hi: str = ""
+    spoken_time_en: str = ""
     scheduled_at: datetime
     status: str
     words_heard: str
@@ -158,6 +162,9 @@ class AuditLogOut(BaseModel):
 
 
 class FamilyOutboxOut(BaseModel):
+    actionable: bool = True
+    current_message: Optional[str] = None
+    current_wa_link: Optional[str] = None
     id: int
     recipient_name: str
     recipient_phone: str
@@ -172,6 +179,7 @@ class VoiceInputIn(BaseModel):
     transcript: str = ""
     confidence: Optional[float] = None
     active_dose_event_id: Optional[int] = None
+    preferred_language: Optional[LanguageCode] = None
     pending_setup: Optional[dict[str, Any]] = None
     pending_disambiguation: Optional[dict[str, Any]] = None
     now_iso: Optional[str] = None
@@ -216,6 +224,9 @@ class WeeklySummaryOut(BaseModel):
     refill_medicines: list[MedicineOut]
     summary_text_hi: str
     summary_text_en: str
+    spoken_summary_en: str
+    spoken_summary_hi: str
+    spoken_summary_hinglish: str
 
 
 class DemoClockAdvanceIn(BaseModel):

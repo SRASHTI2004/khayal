@@ -17,6 +17,8 @@ export interface Medicine {
   dose: number;
   dose_unit: string;
   times: string[];
+  spoken_times_hi: string[];
+  spoken_times_en: string[];
   food_instruction: string;
   stock_count: number;
   days_left: number;
@@ -38,6 +40,8 @@ export interface DoseEvent {
   photo: string | null;
   dose_date: string;
   scheduled_time: string;
+  spoken_time_hi: string;
+  spoken_time_en: string;
   scheduled_at: string;
   status: "pending" | "due" | "snoozed" | "taken" | "skipped" | "missed";
   words_heard: string;
@@ -59,6 +63,9 @@ export interface FamilyContact {
 }
 
 export interface FamilyOutboxItem {
+  actionable: boolean;
+  current_message: string | null;
+  current_wa_link: string | null;
   id: number;
   recipient_name: string;
   recipient_phone: string;
@@ -94,6 +101,9 @@ export interface WeeklySummary {
   refill_medicines: Medicine[];
   summary_text_hi: string;
   summary_text_en: string;
+  spoken_summary_en: string;
+  spoken_summary_hi: string;
+  spoken_summary_hinglish: string;
 }
 
 export interface VoiceResponse {
@@ -109,7 +119,7 @@ export interface VoiceResponse {
   pending_setup: Record<string, unknown> | null;
   pending_disambiguation: Record<string, unknown> | null;
   candidates: string[];
-  updated_language: string | null;
+  updated_language: UserProfile["preferred_language"] | null;
   active_dose_event: DoseEvent | null;
 }
 

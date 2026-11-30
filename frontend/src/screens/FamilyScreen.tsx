@@ -17,9 +17,9 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
   onSaveContact,
   onReadAloud,
 }) => {
-  const [name, setName] = useState(contact?.name || "Rahul");
-  const [relation, setRelation] = useState(contact?.relation || "Son");
-  const [phone, setPhone] = useState(contact?.phone || "+91 9876543210");
+  const [name, setName] = useState(contact?.name || "");
+  const [relation, setRelation] = useState(contact?.relation || "");
+  const [phone, setPhone] = useState(contact?.phone || "");
   const [saveError,setSaveError] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
 
@@ -45,7 +45,7 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
         <div>
           <div className="eyebrow">अपना परिवार</div><h1>Family circle</h1>
           <div style={{ color: "#374151", fontWeight: 600 }}>
-            WhatsApp अलर्ट और आवाज़ का पूरा रिकॉर्ड • Simulated Outbox + Audit Trail
+            दवा का हाल परिवार के साथ बाँटें • Share medicine updates with someone you trust.
           </div>
         </div>
         <button type="button" className="btn btn-primary" onClick={onReadAloud}>
@@ -54,34 +54,34 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
         </button>
       </header>
 
-      {/* Family Contact Editor */}
+      <div className="family-grid">
       <form onSubmit={evt => handleSave(evt).catch(() => setSaveError(true))} className="card contact-card">
-        <div className="contact-icon"><HeartHandshake size={32}/></div><h3 style={{ margin: 0 }}>प्राथमिक परिवार संपर्क • Family Contact</h3>
+        <div className="contact-icon"><HeartHandshake size={32}/></div><h2>परिवार का संपर्क • Care contact</h2>
         {saveError && <p role="alert">संपर्क सेव नहीं हुआ • Could not save contact.</p>}
         <p>{contact ? contact.name + " · " + contact.relation : "अपना संपर्क जोड़ें • Add a contact"}</p>
-        <div className="desktop-grid-2" style={{ display: "grid", gap: 10 }}>
-          <input
+        <div className="desktop-grid-2 form-fields" style={{ display: "grid", gap: 10 }}>
+          <label>नाम • Name<input required
             value={name}
             onChange={(e) => setName(e.target.value)}
             aria-label="नाम • Contact Name"
             placeholder="नाम • Contact Name"
             style={{ minHeight: 48, padding: 10, borderRadius: 10, border: "2px solid #9ca3af", fontSize: "1rem" }}
           />
-          <input
+          </label><label>रिश्ता • Relation<input required
             value={relation}
             onChange={(e) => setRelation(e.target.value)}
             aria-label="रिश्ता • Relation (Son / Daughter)"
             placeholder="रिश्ता • Relation (Son / Daughter)"
             style={{ minHeight: 48, padding: 10, borderRadius: 10, border: "2px solid #9ca3af", fontSize: "1rem" }}
           />
-          <input
+          </label><label>फ़ोन • WhatsApp number<input required type="tel"
             value={phone}
             onChange={(e) => setPhone(e.target.value)}
             aria-label="फ़ोन • WhatsApp Number (+91...)"
             placeholder="फ़ोन • WhatsApp Number (+91...)"
             style={{ minHeight: 48, padding: 10, borderRadius: 10, border: "2px solid #9ca3af", fontSize: "1rem" }}
           />
-          <button type="submit" className="btn btn-primary">
+          </label><button type="submit" className="btn btn-primary">
             <Save size={20} />
             <span>{savedToast ? "सेव हो गया! • Saved!" : "संपर्क सेव करें • Save Contact"}</span>
           </button>
@@ -92,12 +92,10 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
       <div className="card" style={{ display: "grid", gap: 12 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <MessageCircle size={24} color="#15803d" />
-          <h3 style={{ margin: 0, fontSize: "1.3rem" }}>
-            परिवार आउटबॉक्स • Family Outbox ({outbox.length})
-          </h3>
+          <h2>परिवार के ड्राफ़्ट • Family outbox ({outbox.length})</h2>
         </div>
         <div style={{ fontSize: "0.9rem", color: "#374151" }}>
-          संदेश अपने आप नहीं भेजे जाते — नीचे दिए बटन से WhatsApp (wa.me) में खोल सकते हैं।
+          ये संदेश ड्राफ़्ट हैं। • Open a draft in WhatsApp to review and send it yourself.
         </div>
         {outbox.length === 0 ? (
           <div style={{ padding: 14, background: "#f3f4f6", borderRadius: 12, fontWeight: 600 }}>
@@ -112,36 +110,31 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
                 <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
                   <span className={`badge ${["missed_dose","refill"].includes(item.alert_type) ? "badge-missed" : "badge-taken"}`}>
                     {["missed_dose","refill"].includes(item.alert_type) ? <TriangleAlert/> : <Bell/>}
-                    {item.alert_type.replace(/_/g," ")} → {item.recipient_name}
+                    {item.actionable ? item.alert_type.replace(/_/g," ") + " draft" : "Resolved refill · History"} · {item.recipient_name}
                   </span>
                   <span style={{ fontSize: "0.85rem", color: "#374151", fontWeight: 600 }}>
                     {new Date(item.created_at).toLocaleString()}
                   </span>
                 </div>
-                <div style={{ fontSize: "1.08rem", fontWeight: 700 }}>{item.message}</div>
-                <a
-                  href={item.wa_link}
+                <div style={{ fontSize: "1.08rem", fontWeight: 700 }}>{item.current_message || item.message}</div>
+                {!item.actionable && <p>पुराना रिकॉर्ड • Historical stock reading</p>}
+                {item.actionable && <a
+                  href={item.current_wa_link || item.wa_link}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn btn-success"
                 >
                   <ExternalLink size={20} />
-                  <span>WhatsApp खोलें • Open wa.me Link</span>
-                </a>
+                  <span>WhatsApp खोलें • Review in WhatsApp</span>
+                </a>}
               </div>
             ))}
           </div>
         )}
       </div>
 
-      {/* Audit Log */}
-      <div className="card" style={{ display: "grid", gap: 10 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <ShieldCheck size={24} color="#0f5c54" />
-          <h3 style={{ margin: 0, fontSize: "1.3rem" }}>
-            ऑडिट लॉग • Family Audit Log ({auditLogs.length})
-          </h3>
-        </div>
+      <details className="card family-history" style={{ display: "grid", gap: 10 }}>
+        <summary><ShieldCheck size={24}/> दवा और आवाज़ का रिकॉर्ड • Activity history ({auditLogs.length})</summary>
         {auditLogs.length === 0 ? (
           <div style={{ padding: 14, background: "#f3f4f6", borderRadius: 12 }}>
             अभी कोई रिकॉर्ड नहीं है • No events recorded yet.
@@ -181,6 +174,7 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
             ))}
           </div>
         )}
+      </details>
       </div>
     </div>
   );

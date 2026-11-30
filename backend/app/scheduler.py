@@ -116,6 +116,7 @@ def evaluate_reminders(db: Session, now: datetime | None = None) -> dict:
     louder_repeats: list[DoseEvent] = []
     repeat_reminders: list[DoseEvent] = []
     family_alerts = []
+    missed_events: list[DoseEvent] = []
 
     profile = db.query(UserProfile).first()
     parent_label = "Papa"
@@ -188,7 +189,20 @@ def evaluate_reminders(db: Session, now: datetime | None = None) -> dict:
             )
             repeat_reminders.append(event)
 
-        # Step D: 60 minutes after 3rd reminder -> family alert
+        if (
+            event.status == "snoozed" and event.reminder_attempt == MAX_REMINDER_ATTEMPTS
+            and event.last_reminded_at and event.next_reminder_at
+            and event.next_reminder_at - event.last_reminded_at == timedelta(minutes=REMINDER_REPEAT_MINUTES)
+            and ref_now >= event.next_reminder_at
+        ):
+            event.status = "due"
+            event.last_reminded_at = event.next_reminder_at
+            event.next_reminder_at += timedelta(minutes=FAMILY_ALERT_AFTER_MINUTES)
+            db.add(AuditLog(event_type="reminder_sent", medicine_name=event.medicine_name, status="due",
+                            reply_text="Final reminder after snooze", created_at=event.last_reminded_at))
+            repeat_reminders.append(event)
+
+        # Step D: 60 minutes after the last reminder -> create a family draft
         if (
             event.reminder_attempt >= MAX_REMINDER_ATTEMPTS
             and not event.alert_sent
@@ -196,8 +210,14 @@ def evaluate_reminders(db: Session, now: datetime | None = None) -> dict:
             and ref_now >= event.next_reminder_at
         ):
             alert_time = event.next_reminder_at
-            event.status = "missed"
-            event.alert_sent = True
+            db.flush()
+            claimed = db.query(DoseEvent).filter(
+                DoseEvent.id == event.id, DoseEvent.alert_sent.is_(False),
+                DoseEvent.status.in_(["due", "snoozed"]), DoseEvent.next_reminder_at <= ref_now,
+            ).update({"status": "missed", "alert_sent": True}, synchronize_session=False)
+            db.refresh(event)
+            if not claimed:
+                continue
             db.add(
                 AuditLog(
                     event_type="dose_missed",
@@ -212,6 +232,7 @@ def evaluate_reminders(db: Session, now: datetime | None = None) -> dict:
                 db, event, parent_label=parent_label, now=alert_time
             )
             family_alerts.append(outbox_item)
+            missed_events.append(event)
 
     db.commit()
     return {
@@ -219,6 +240,7 @@ def evaluate_reminders(db: Session, now: datetime | None = None) -> dict:
         "louder_repeats": louder_repeats,
         "repeat_reminders": repeat_reminders,
         "family_alerts": family_alerts,
+        "missed_events": missed_events,
     }
 
 
@@ -231,17 +253,24 @@ def mark_dose_taken(
 ) -> tuple[DoseEvent, float, bool]:
     """Mark a dose taken, decrement stock, and trigger refill alert if < 5 days."""
     ref_now = now or get_effective_now(db)
-    event.status = "taken"
-    event.confirmed_at = ref_now
-    event.next_reminder_at = None
+    values = {"status": "taken", "confirmed_at": ref_now, "next_reminder_at": None}
     if words_heard:
-        event.words_heard = words_heard
+        values["words_heard"] = words_heard
     if confidence is not None:
-        event.confidence = confidence
+        values["confidence"] = confidence
+    # Claim exactly once even if a tap and a recognition callback arrive together.
+    claimed = db.query(DoseEvent).filter(
+        DoseEvent.id == event.id, DoseEvent.status.in_(["pending", "due", "snoozed"]),
+    ).update(values, synchronize_session=False)
+    db.refresh(event)
+    if not claimed:
+        db.rollback()
+        return event, 0.0, False
 
     days_left = 0.0
     low_stock = False
     if event.medicine:
+        db.refresh(event.medicine)
         days_left, low_stock = decrement_stock_for_taken_dose(event.medicine)
         if low_stock:
             create_refill_alert(db, event.medicine, days_left, now=ref_now)

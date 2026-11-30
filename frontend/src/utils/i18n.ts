@@ -20,7 +20,7 @@ export function formatStatusLabel(status: string): { hi: string; en: string; cls
     case "skipped":
       return { hi: "छोड़ी गई", en: "Skipped", cls: "badge-pending" };
     case "missed":
-      return { hi: "चूक गई • परिवार को सूचना", en: "Missed • Family Alerted", cls: "badge-missed" };
+      return { hi: "चूक गई", en: "Missed", cls: "badge-missed" };
     default:
       return { hi: "बाकी है", en: "Upcoming", cls: "badge-pending" };
   }

@@ -1,264 +1,158 @@
 import React, { useState } from "react";
-import { AlertTriangle, CheckCircle2, Camera, Plus, Trash2, Volume2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Camera, Mic, Pencil, Pill, Plus, Trash2, Volume2 } from "lucide-react";
 import type { Medicine } from "../types";
 import { formatFoodLabel, formatTimeDisplay } from "../utils/i18n";
 
+type MedicineDetails = Pick<Medicine, "name" | "strength" | "dose" | "times" | "food_instruction" | "stock_count" | "aliases">;
+
 interface ScheduleScreenProps {
   medicines: Medicine[];
-  onAddMedicine: (data: {
-    name: string;
-    strength: string;
-    dose: number;
-    times: string[];
-    food_instruction: string;
-    stock_count: number;
-    aliases: string;
-  }) => Promise<void>;
+  demoMode: boolean;
+  onVoiceSetup: () => void;
+  onAddMedicine: (data: MedicineDetails) => Promise<void>;
+  onEditMedicine: (id: number, data: Partial<MedicineDetails>) => Promise<void>;
   onUpdateStock: (id: number, stockCount: number) => Promise<void>;
   onDeleteMedicine: (id: number) => Promise<void>;
   onOpenStripCamera: (medicineId: number, medicineName: string) => void;
   onReadAloud: () => void;
 }
 
-export const ScheduleScreen: React.FC<ScheduleScreenProps> = ({
-  medicines,
-  onAddMedicine,
-  onUpdateStock,
-  onDeleteMedicine,
-  onOpenStripCamera,
-  onReadAloud,
-}) => {
-  const [showAdd, setShowAdd] = useState(false);
-  const [name, setName] = useState("");
-  const [strength, setStrength] = useState("");
-  const [dose, setDose] = useState("");
-  const [timesText, setTimesText] = useState("");
-  const [food, setFood] = useState("");
-  const [stock, setStock] = useState("");
-  const [aliases, setAliases] = useState("");
-  const [formError, setFormError] = useState("");
+const foodOptions = ["before breakfast", "after breakfast", "before meals", "after meals", "after dinner"];
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const timePattern = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
-    const times = timesText
-      .split(",")
-      .map((t) => t.trim())
-      .filter(Boolean);
-    if (!name.trim() || !strength.trim() || !dose || !food || stock === "" || times.length === 0) {
-      setFormError("Enter the medicine name, strength, dose, exact time, food instruction, and current stock.");
-      return;
-    }
-    if (!times.every((time) => timePattern.test(time))) {
-      setFormError("Enter each schedule time as HH:MM (for example, 08:30, 20:30).");
-      return;
-    }
+export function ScheduleScreen({
+  medicines, demoMode, onVoiceSetup, onAddMedicine, onEditMedicine, onUpdateStock,
+  onDeleteMedicine, onOpenStripCamera, onReadAloud,
+}: ScheduleScreenProps) {
+  const [editing, setEditing] = useState<Medicine | "new" | null>(null);
+  const [formError, setFormError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [deleting, setDeleting] = useState<number | null>(null);
+  const saved = editing && editing !== "new" ? editing : null;
+
+  const run = async (action: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(true);
     setFormError("");
-    await onAddMedicine({
-      name: name.trim(),
-      strength: strength.trim(),
-      dose: Number(dose),
-      times,
-      food_instruction: food,
-      stock_count: Number(stock),
-      aliases: aliases.trim(),
+    try { await action(); } catch {
+      setFormError("बदलाव सेव नहीं हुआ • Check the details and try again.");
+    } finally { setBusy(false); }
+  };
+
+  const openForm = (medicine: Medicine | "new") => {
+    setEditing(medicine);
+    setFormError("");
+    setDeleting(null);
+    window.requestAnimationFrame(() => document.getElementById("medicine-name")?.focus());
+  };
+
+  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const field = (name: string) => String(fields.get(name) ?? "").trim();
+    const times = field("times").split(",").map(t => t.trim());
+    if (times.some(t => !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(t)) || new Set(times).size !== times.length) {
+      setFormError("Enter each time once in HH:MM format, for example 08:30, 20:30.");
+      return;
+    }
+    const details = {
+      name: field("name"), strength: field("strength"), dose: Number(field("dose")),
+      times, food_instruction: field("food"), stock_count: Number(field("stock")), aliases: field("aliases"),
+    };
+    if (!details.name || !details.strength || !details.food_instruction || !field("stock")) {
+      setFormError("दवा की जानकारी पूरी करें • Complete all required medicine details.");
+      return;
+    }
+    await run(async () => {
+      if (saved) {
+        const changes: Partial<MedicineDetails> = {...details};
+        if (details.stock_count === saved.stock_count) delete changes.stock_count;
+        if (details.times.join(",") === saved.times.join(",")) delete changes.times;
+        await onEditMedicine(saved.id, changes);
+      } else {
+        await onAddMedicine(details);
+      }
+      setEditing(null);
     });
-    setName("");
-    setStrength("");
-    setDose("");
-    setTimesText("");
-    setFood("");
-    setStock("");
-    setAliases("");
-    setShowAdd(false);
   };
 
   return (
-    <div style={{ display: "grid", gap: 14 }}>
+    <div className="stack">
       <header className="page-head">
-        <div>
-          <div className="eyebrow">दवाइयों की समय-सारणी</div><h1>Medicine schedule</h1>
-          <div style={{ color: "#374151", fontWeight: 600 }}>
-            {medicines.length} सेव दवाइयाँ • Saved Medicines
-          </div>
+        <div><div className="eyebrow" lang="hi">दवाइयों की समय-सारणी</div><h1>Medicine schedule</h1>
+          <p>{medicines.length} saved {medicines.length === 1 ? "medicine" : "medicines"}</p>
         </div>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <button type="button" className="btn btn-soft" onClick={onReadAloud}>
-            <Volume2 size={20} />
-            <span>सुनें • Speak</span>
-          </button>
-          <button type="button" className="btn btn-primary" onClick={() => setShowAdd((s) => !s)}>
-            <Plus size={20} />
-            <div className="bilingual-btn">
-              <span className="bilingual-hi">नई दवाई जोड़ें</span>
-              <span className="bilingual-en">Add Medicine</span>
-            </div>
-          </button>
-        </div>
+        <button type="button" className="btn btn-outline" onClick={onReadAloud}><Volume2/> सुनें • Read aloud</button>
       </header>
 
+      <section className="card schedule-tools">
+        <button type="button" className="btn btn-primary" onClick={onVoiceSetup}><Mic/> बोलकर जोड़ें • Add by voice</button>
+        <button type="button" className="btn btn-outline" onClick={() => openForm("new")}><Plus/> लिखकर जोड़ें • Add Medicine</button>
+      </section>
       {formError && <p role="alert" className="card error">{formError}</p>}
-      {showAdd && (
-        <form onSubmit={evt => handleSubmit(evt).catch(() => setFormError("सेव नहीं हुआ • Could not save medicine."))} className="card" style={{ display: "grid", gap: 12, borderColor: "#0f5c54" }}>
-
-          <h3 style={{ margin: 0 }}>नई दवाई • New Medicine</h3>
-          <div className="desktop-grid-2" style={{ display: "grid", gap: 10 }}>
-            <input
-              required
-              aria-label="दवाई का नाम • Name (e.g. Telma)"
-              placeholder="दवाई का नाम • Name (e.g. Telma)"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              style={{ minHeight: 48, padding: 10, borderRadius: 10, border: "2px solid #9ca3af", fontSize: "1rem" }}
-            />
-            <input
-              aria-label="ताकत • Strength (e.g. 40)"
-              placeholder="ताकत • Strength (e.g. 40)"
-              value={strength}
-              required
-              onChange={(e) => setStrength(e.target.value)}
-              style={{ minHeight: 48, padding: 10, borderRadius: 10, border: "2px solid #9ca3af", fontSize: "1rem" }}
-            />
-            <input
-              type="number"
-              min={1}
-              max={6}
-              required
-              aria-label="खुराक • Tablets per dose"
-              placeholder="खुराक • Tablets per dose"
-              value={dose}
-              onChange={(e) => setDose(e.target.value)}
-              style={{ minHeight: 48, padding: 10, borderRadius: 10, border: "2px solid #9ca3af", fontSize: "1rem" }}
-            />
-            <input
-              aria-label="समय • Times (e.g. 08:30, 20:30)"
-              placeholder="समय • Times (e.g. 08:30, 20:30)"
-              value={timesText}
-              required
-              onChange={(e) => setTimesText(e.target.value)}
-              style={{ minHeight: 48, padding: 10, borderRadius: 10, border: "2px solid #9ca3af", fontSize: "1rem" }}
-            />
-            <select aria-label="खाने का निर्देश • Food instruction"
-              value={food}
-              required
-              onChange={(e) => setFood(e.target.value)}
-              style={{ minHeight: 48, padding: 10, borderRadius: 10, border: "2px solid #9ca3af", fontSize: "1rem" }}
-            >
-              <option value="">Select food instruction</option>
-              <option value="before breakfast">Before Breakfast • नाश्ते से पहले</option>
-              <option value="after breakfast">After Breakfast • नाश्ते के बाद</option>
-              <option value="before meals">Before Meals • खाने से पहले</option>
-              <option value="after meals">After Meals • खाने के बाद</option>
-              <option value="after dinner">After Dinner • रात के खाने के बाद</option>
-            </select>
-            <input
-              type="number"
-              min={0}
-              aria-label="बची गोलियाँ • Tablets in stock"
-              placeholder="बची गोलियाँ • Tablets in stock"
-              value={stock}
-              required
-              onChange={(e) => setStock(e.target.value)}
-              style={{ minHeight: 48, padding: 10, borderRadius: 10, border: "2px solid #9ca3af", fontSize: "1rem" }}
-            />
+      {editing && (
+        <form key={saved?.id ?? "new"} onSubmit={handleSubmit} className="card stack">
+          <h2>{saved ? "दवा बदलें • Edit medicine" : "नई दवा • New medicine"}</h2>
+          <div className="desktop-grid-2 form-fields">
+            <label>दवा का नाम • Medicine name<input id="medicine-name" name="name" defaultValue={saved?.name} required /></label>
+            <label>ताकत • Strength<input name="strength" defaultValue={saved?.strength} required /></label>
+            <label>खुराक • Tablets per dose<input name="dose" type="number" min="1" max="10" defaultValue={saved?.dose} required /></label>
+            <label>समय • Times (HH:MM)<input name="times" defaultValue={saved?.times.join(", ")} placeholder="08:30, 20:30" required /></label>
+            <label>खाने का निर्देश • Food instruction
+              <select name="food" defaultValue={saved?.food_instruction ?? ""} required>
+                <option value="">Select food instruction</option>
+                {saved && !foodOptions.includes(saved.food_instruction) && <option>{saved.food_instruction}</option>}
+                {foodOptions.map(food => <option key={food} value={food}>{formatFoodLabel(food)}</option>)}
+              </select>
+            </label>
+            <label>बची गोलियाँ • Tablets in stock<input name="stock" type="number" min="0" defaultValue={saved?.stock_count} required /></label>
+            <label>पहचान शब्द • Voice hints<input name="aliases" defaultValue={saved?.aliases} placeholder="BP, sugar, thyroid" /></label>
           </div>
-          <input
-            aria-label="पहचान शब्द • Voice hints (e.g. bp, sugar, thyroid)"
-              placeholder="पहचान शब्द • Voice hints (e.g. bp, sugar, thyroid)"
-            value={aliases}
-            onChange={(e) => setAliases(e.target.value)}
-            style={{ minHeight: 48, padding: 10, borderRadius: 10, border: "2px solid #9ca3af", fontSize: "1rem" }}
-          />
-          <button type="submit" className="btn btn-success">
-            <span>सेव करें • Save Medicine</span>
-          </button>
+          <div className="row">
+            <button type="submit" className="btn btn-primary" disabled={busy}>सेव करें • Save Medicine</button>
+            <button type="button" className="btn btn-outline" disabled={busy} onClick={() => {setEditing(null); setFormError("");}}>रद्द करें • Cancel</button>
+          </div>
         </form>
       )}
 
-      {!medicines.length && <p className="card">अभी कोई दवा नहीं • Add your first medicine above.</p>}
-      <div className="timeline">
-        {[...medicines].sort((a,b) => ([...a.times].sort()[0] || "").localeCompare([...b.times].sort()[0] || "")).map((med) => (
-          <div key={med.id} className="card" style={{ display: "grid", gap: 10 }}>
-            <div className="row between">
-              <div>
-                <h3 style={{ margin: 0, fontSize: "1.4rem", color: "#0f5c54" }}>
-                  {med.name} {med.strength}
-                </h3>
-                <div style={{ fontWeight: 700 }}>
-                  {med.dose} {med.dose_unit} • {med.times.map(formatTimeDisplay).join(", ")}
-                </div>
-                <div style={{ color: "#374151", fontWeight: 600 }}>
-                  {formatFoodLabel(med.food_instruction)}
-                </div>
+      {!medicines.length && <p className="card">अभी कोई दवा नहीं • Add your first medicine by voice or enter it above.</p>}
+      <div className="timeline schedule-grid">
+        {[...medicines].sort((a,b) => ([...a.times].sort()[0] || "").localeCompare([...b.times].sort()[0] || "")).map(med => (
+          <div key={med.id} className="card stack">
+            <div className="medicine-line">
+              <div className="strip-slot">{med.photo ? <img src={med.photo} alt={med.name + " strip"}/> : <Pill aria-hidden="true" />}</div>
+              <div><h2>{med.name} {med.strength}</h2>
+                <p>{med.dose} {med.dose_unit} · {med.times.map(formatTimeDisplay).join(", ")}</p>
+                <p>{formatFoodLabel(med.food_instruction)}</p>
               </div>
-              <button
-                type="button"
-                className="btn btn-soft"
-                style={{ minHeight: 40, padding: "6px 10px" }}
-                onClick={() => onDeleteMedicine(med.id).catch(() => setFormError("दवा हटाई नहीं गई • Delete failed."))}
-                aria-label={`Delete ${med.name}`}
-              >
-                <Trash2 size={18} /> हटाएँ • Delete
-              </button>
             </div>
-
-            {med.photo && (
-              <img
-                src={med.photo}
-                alt={`${med.name} strip`}
-                style={{ width: "100%", maxHeight: 130, objectFit: "cover", borderRadius: 10 }}
-              />
-            )}
-
-            <div
-              style={{
-                padding: "10px 12px",
-                borderRadius: 12,
-                background: med.low_stock ? "#fee2e2" : "#f3f4f6",
-                border: `1.5px solid ${med.low_stock ? "#b91c1c" : "#d1d5db"}`,
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                flexWrap: "wrap",
-                gap: 8,
-              }}
-            >
-              <div className="stock-meter" aria-hidden="true"><i style={{width: `${Math.min(100,med.days_left / 30 * 100)}%`, background: med.low_stock ? "var(--danger)" : "var(--primary)"}} /></div>
-              <div style={{ fontWeight: 700, color: med.low_stock ? "#991b1b" : "#111827" }}>
-                {med.low_stock ? <AlertTriangle /> : <CheckCircle2 />} {med.low_stock ? "कम स्टॉक • Low stock" : "पर्याप्त • In stock"}<br/>
-                स्टॉक: {med.stock_count} गोलियाँ  · {med.days_left} दिन • days left
-              </div>
+            <div className={"stock-panel" + (med.low_stock ? " low" : "")}>
+              <strong>{med.low_stock ? <AlertTriangle/> : <CheckCircle2/>} {med.low_stock ? "कम स्टॉक • Low stock" : "स्टॉक है • In stock"}</strong>
+              <p>{med.stock_count} tablets · {med.days_left} days left</p>
+              <div className="stock-meter" aria-hidden="true"><i style={{width: Math.min(100, med.days_left / 30 * 100) + "%", background: med.low_stock ? "var(--danger)" : "var(--primary)"}} /></div>
               <div className="row">
-                <button
-                  type="button"
-                  className="btn btn-soft"
-                  style={{ minHeight: 38, padding: "4px 10px", fontSize: "0.85rem" }}
-                  onClick={() => onUpdateStock(med.id, med.stock_count + 10).catch(() => setFormError("स्टॉक अपडेट नहीं हुआ • Stock update failed."))}
-                >
-                  +10 पत्ता • Refill
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-soft"
-                  style={{ minHeight: 38, padding: "4px 10px", fontSize: "0.85rem" }}
-                  onClick={() => onUpdateStock(med.id, 3).catch(() => setFormError("स्टॉक अपडेट नहीं हुआ • Stock update failed."))}
-                >
-                  3 बची • Test Low
-                </button>
+                <button type="button" className="btn btn-outline" disabled={busy} onClick={() => void run(() => onUpdateStock(med.id, med.stock_count + 10))}>+10 गोलियाँ • Refill</button>
+                {demoMode && <button type="button" className="btn btn-outline" disabled={busy} onClick={() => void run(() => onUpdateStock(med.id, 3))}>डेमो • Test Low</button>}
               </div>
             </div>
-
-            <button
-              type="button"
-              className="btn btn-outline"
-              onClick={() => onOpenStripCamera(med.id, med.name)}
-            >
-              <Camera size={20} />
-              <span>पत्ता फोटो जोड़ें/बदलें • Strip Photo</span>
-            </button>
+            <div className="row">
+              <button type="button" className="btn btn-soft" disabled={busy} onClick={() => openForm(med)}><Pencil size={18}/> बदलें • Edit</button>
+              <button type="button" className="btn btn-outline" onClick={() => onOpenStripCamera(med.id, med.name)}><Camera size={20}/> पत्ता • Strip Photo</button>
+              <button type="button" className="btn btn-outline" disabled={busy} onClick={() => setDeleting(med.id)}><Trash2 size={18}/> हटाएँ • Delete</button>
+            </div>
+            {deleting === med.id && <div className="stack">
+              <p>समय-सारणी से हटाएँ? • Remove {med.name} from the schedule?</p>
+              <div className="row">
+                <button type="button" className="btn btn-danger" disabled={busy} onClick={() => void run(async () => {
+                  await onDeleteMedicine(med.id);
+                  setDeleting(null);
+                  if (saved?.id === med.id) setEditing(null);
+                })}>हाँ, हटाएँ • Remove medicine</button>
+                <button type="button" className="btn btn-outline" disabled={busy} onClick={() => setDeleting(null)}>रद्द करें • Cancel</button>
+              </div>
+            </div>}
           </div>
         ))}
       </div>
     </div>
   );
-};
+}

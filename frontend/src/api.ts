@@ -29,7 +29,7 @@ export const api = {
 
   loadDemo: () => req<{ profile: string; medicines_count: number; demo_time_iso: string }>("/api/demo/load", { method: "POST" }),
   advanceDemoClock: (payload: { minutes?: number; set_iso?: string; enable?: boolean }) =>
-    req<TodayPayload & { demo_time_iso: string; sunday_summary_sent: boolean }>("/api/demo/clock", {
+    req<TodayPayload & { demo_time_iso: string; sunday_summary_sent: boolean; missed_dose_event_ids: number[] }>("/api/demo/clock", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
@@ -75,7 +75,8 @@ export const api = {
     transcript: string;
     confidence?: number;
     active_dose_event_id?: number;
+    preferred_language?: UserProfile["preferred_language"];
     pending_setup?: Record<string, unknown> | null;
     pending_disambiguation?: Record<string, unknown> | null;
-  }) => req<VoiceResponse>("/api/voice/process", { method: "POST", body: JSON.stringify(payload) }),
+  }) => req<VoiceResponse>("/api/voice/process", { method: "POST", body: JSON.stringify(payload), signal: AbortSignal.timeout(12000) }),
 };

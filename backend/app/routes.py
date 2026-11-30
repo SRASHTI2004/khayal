@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+import re
+from uuid import uuid4
 from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from .alerts import (
+    build_wa_link,
     check_refill,
     create_medical_escalation_alert,
     create_refill_alert,
@@ -17,10 +21,11 @@ from .alerts import (
 from .config import get_settings
 from .database import get_db
 from .demo import load_kamla_demo_data
-from .inventory import parse_times, set_medicine_stock
+from .inventory import medicine_stock_status, parse_times, set_medicine_stock
 from .matcher import match_saved_medicine
-from .models import AuditLog, DoseEvent, FamilyContact, FamilyOutbox, Medicine, UserProfile
-from .parser import DOSE_REPLIES, normalize_reply, parse_voice_utterance
+from .models import AuditLog, DoseEvent, FamilyContact, FamilyOutbox, Medicine, UserProfile, VoiceSetupReceipt
+from .parser import ParsedVoiceIntent, missing_setup_fields, normalize_intent, normalize_reply, parse_voice_utterance, setup_followup
+from .spoken import spoken_food, spoken_number, spoken_strength, spoken_time
 from .scheduler import (
     ensure_daily_schedule,
     evaluate_reminders,
@@ -81,6 +86,8 @@ def _to_dose_out(ev: DoseEvent) -> DoseEventOut:
         photo=med.photo if med else None,
         dose_date=ev.dose_date,
         scheduled_time=ev.scheduled_time,
+        spoken_time_hi=spoken_time(ev.scheduled_time, "hi"),
+        spoken_time_en=spoken_time(ev.scheduled_time, "en"),
         scheduled_at=ev.scheduled_at,
         status=ev.status,
         words_heard=ev.words_heard,
@@ -92,50 +99,6 @@ def _to_dose_out(ev: DoseEvent) -> DoseEventOut:
         alert_sent=ev.alert_sent,
         confirmed_at=ev.confirmed_at,
     )
-
-
-def _format_food_hi(food: str) -> str:
-    mapping = {
-        "before breakfast": "nashte se pehle (khali pet)",
-        "after breakfast": "nashte ke baad",
-        "before meals": "khane se pehle",
-        "after meals": "khane ke baad",
-        "after dinner": "raat ke khane ke baad",
-    }
-    return mapping.get(food.lower(), food)
-
-
-def _format_times_hi(times: list[str]) -> str:
-    labels = []
-    for t in times:
-        try:
-            hh, mm = [int(x) for x in t.split(":")[:2]]
-        except ValueError:
-            labels.append(t)
-            continue
-        if hh < 12:
-            period = "subah"
-            h12 = hh or 12
-        elif hh < 17:
-            period = "dopahar"
-            h12 = hh - 12 if hh > 12 else 12
-        elif hh < 20:
-            period = "shaam"
-            h12 = hh - 12
-        else:
-            period = "raat"
-            h12 = hh - 12 if hh > 12 else 12
-        min_part = f" {mm:02d}" if mm else ""
-        labels.append(f"{period} {h12}{min_part} baje")
-    return " aur ".join(labels)
-
-
-def _reply_lang(profile: UserProfile, detected: str) -> str:
-    if profile.preferred_language == "en":
-        return "en"
-    if profile.preferred_language == "hi":
-        return "hi"
-    return detected
 
 
 @router.get("/health")
@@ -229,6 +192,7 @@ def advance_demo_clock(payload: DemoClockAdvanceIn, db: Session = Depends(get_db
         "louder_repeats": [_to_dose_out(e) for e in eval_res["louder_repeats"]],
         "repeat_reminders": [_to_dose_out(e) for e in eval_res["repeat_reminders"]],
         "family_alerts_count": len(eval_res["family_alerts"]),
+        "missed_dose_event_ids": [event.id for event in eval_res["missed_events"]],
         "sunday_summary_sent": sunday_alert is not None,
     }
 
@@ -285,8 +249,13 @@ def update_medicine(medicine_id: int, payload: MedicineUpdate, db: Session = Dep
         med.dose = payload.dose
     if payload.dose_unit is not None:
         med.dose_unit = payload.dose_unit.strip()
+    now = get_effective_now(db)
     if payload.times is not None:
         med.times_json = json.dumps(payload.times)
+        db.query(DoseEvent).filter(
+            DoseEvent.medicine_id == med.id, DoseEvent.dose_date == now.date().isoformat(),
+            DoseEvent.status == "pending", DoseEvent.scheduled_time.notin_(payload.times),
+        ).delete(synchronize_session=False)
     if payload.food_instruction is not None:
         med.food_instruction = payload.food_instruction.strip()
     if payload.stock_count is not None:
@@ -297,7 +266,7 @@ def update_medicine(medicine_id: int, payload: MedicineUpdate, db: Session = Dep
         med.aliases = payload.aliases
     if payload.active is not None:
         med.active = payload.active
-    check_refill(db, med, get_effective_now(db))
+    check_refill(db, med, now)
     db.commit()
     db.refresh(med)
     return to_medicine_out(med)
@@ -368,15 +337,20 @@ def act_on_dose(event_id: int, payload: DoseActionIn, db: Session = Depends(get_
     override_now = datetime.fromisoformat(payload.now_iso).replace(tzinfo=None) if payload.now_iso else None
     now = get_effective_now(db, override_now)
 
+    if event.status not in ("pending", "due", "snoozed"):
+        return {"event": _to_dose_out(event), "message_hi": "यह खुराक पहले ही दर्ज है।", "message_en": "This dose has already been recorded."}
+
     if payload.action == "taken":
         ev, days_left, low_stock = mark_dose_taken(
             db, event, now=now, words_heard=payload.words_heard, confidence=payload.confidence
         )
+        if ev.status != "taken":
+            return {"event": _to_dose_out(ev), "message_hi": "यह रिमाइंडर अब सक्रिय नहीं है।", "message_en": "This reminder is no longer active."}
         return {
             "event": _to_dose_out(ev),
             "days_left": days_left,
             "low_stock": low_stock,
-            "message_hi": "Bahut achha, note kar liya.",
+            "message_hi": "ठीक है। खुराक ली गई के रूप में दर्ज है।",
             "message_en": "Well done, noted.",
         }
     if payload.action == "snooze":
@@ -386,13 +360,13 @@ def act_on_dose(event_id: int, payload: DoseActionIn, db: Session = Depends(get_
         return {
             "event": _to_dose_out(ev),
             "max_reached": max_reached,
-            "message_hi": "Theek hai, 15 minute baad phir yaad dilaungi.",
-            "message_en": "Okay, I will remind you again in 15 minutes.",
+            "message_hi": "एक घंटे में पुष्टि न होने पर परिवार के लिए मसौदा बनेगा।" if max_reached else "अगला रिमाइंडर पंद्रह मिनट में होगा।",
+            "message_en": "If still unconfirmed in one hour, a family draft will be prepared." if max_reached else "The next reminder is in fifteen minutes.",
         }
     ev = skip_dose(db, event, now=now, words_heard=payload.words_heard, confidence=payload.confidence)
     return {
         "event": _to_dose_out(ev),
-        "message_hi": "Skip note kar liya. Koi pareshani hai kya? Zaroorat ho toh doctor se poochhein.",
+        "message_hi": "छोड़ी गई खुराक दर्ज है। ज़रूरत हो तो अपने डॉक्टर से पूछें।",
         "message_en": "Recorded as skipped. Is there any problem? Please check with your doctor if needed.",
     }
 
@@ -420,7 +394,26 @@ def upsert_family_contact(payload: FamilyContactIn, db: Session = Depends(get_db
 
 @router.get("/family/outbox", response_model=list[FamilyOutboxOut])
 def get_family_outbox(db: Session = Depends(get_db)):
-    return db.query(FamilyOutbox).order_by(FamilyOutbox.created_at.desc(), FamilyOutbox.id.desc()).all()
+    entries = db.query(FamilyOutbox).order_by(FamilyOutbox.created_at.desc(), FamilyOutbox.id.desc()).all()
+    medicines = {m.id: m for m in db.query(Medicine).filter(Medicine.active.is_(True)).all()}
+    result = []
+    for entry in entries:
+        draft = FamilyOutboxOut.model_validate(entry, from_attributes=True)
+        if entry.alert_type == "refill":
+            med = medicines.get(entry.refill_medicine_id)
+            draft.actionable = False
+            if med:
+                days, low = medicine_stock_status(med)
+                if low:
+                    draft.actionable = True
+                    label = f"{med.name} {med.strength}".strip()
+                    draft.current_message = (
+                        f"Refill needed: {label} has only {med.stock_count} tablets left "
+                        f"(~{days} days remaining). Please check the supply."
+                    )
+                    draft.current_wa_link = build_wa_link(entry.recipient_phone, draft.current_message)
+        result.append(draft)
+    return result
 
 
 @router.get("/audit-log", response_model=list[AuditLogOut])
@@ -444,6 +437,87 @@ def send_sunday_weekly_summary(db: Session = Depends(get_db)):
     return item
 
 
+def _setup_reply(
+    db: Session, payload: VoiceInputIn, parsed: ParsedVoiceIntent, now: datetime, lang: str,
+) -> VoiceResponseOut:
+    previous = dict(payload.pending_setup or {})
+    if parsed.intent in {"setup_medicine", "setup_incomplete"}:
+        draft = dict(parsed.draft_fields)
+    else:
+        draft = dict(previous)
+        if previous and parsed.intent not in {"confirm_yes", "confirm_no"}:
+            draft.update(setup_followup(payload.transcript, previous))
+    if parsed.intent == "confirm_no":
+        msg = "Cancelled. No medicine was saved." if lang == "en" else "रद्द कर दिया गया। दवा दर्ज नहीं हुई।"
+        return VoiceResponseOut(intent="setup_cancelled", reply_text=msg, reply_lang=lang, spoken_text=msg)
+    if draft.get("_unsupported_frequency"):
+        msg = (
+            "Voice setup supports daily schedules only. Please check your existing instructions and use Schedule for a supported regimen."
+            if lang == "en" else "आवाज़ से केवल रोज़ का समय दर्ज किया जा सकता है। अपनी पर्ची के निर्देश देखें।"
+        )
+        return VoiceResponseOut(intent="setup_incomplete", reply_text=msg, reply_lang=lang, spoken_text=msg)
+
+    token = draft.setdefault("_token", uuid4().hex)
+    missing = missing_setup_fields(draft)
+    if missing and parsed.intent == "confirm_yes" and not previous.get("_token"):
+        raise HTTPException(status_code=422, detail="Medicine setup draft is incomplete or invalid")
+    if missing:
+        prompts = {
+            "name": ("What is the full name on the medicine strip?", "दवा के पत्ते पर पूरा नाम क्या है?"),
+            "strength": ("What strength is printed on the strip?", "दवा के पत्ते पर कितनी ताकत लिखी है?"),
+            "dose": ("How many tablets per dose, according to your instructions?", "आपके निर्देश के अनुसार हर बार कितनी गोली लेनी है?"),
+            "exact time": ("What exact time or times? Include morning, evening, AM or PM.", "कितने बजे लेनी है? सुबह, दोपहर, शाम या रात भी बताइए।"),
+            "food instruction": ("Should it be taken before food, after food, or with food, according to your instructions?", "आपके निर्देश के अनुसार इसे खाने से पहले, बाद में या साथ लेना है?"),
+        }
+        msg = prompts[missing[0]][0 if lang == "en" else 1]
+        return VoiceResponseOut(
+            intent="setup_incomplete", reply_text=msg, reply_lang=lang, spoken_text=msg,
+            pending_setup=draft, extra={"missing_fields": missing},
+        )
+
+    try:
+        details = MedicineIn.model_validate({**draft, "stock_count": draft.get("stock_count", 15)})
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail="Medicine setup draft is incomplete or invalid") from exc
+    strength = spoken_strength(details.strength, lang)
+    times = (" and " if lang == "en" else " और ").join(spoken_time(t, lang) for t in draft["times"])
+    dose = spoken_number(int(draft["dose"]), lang)
+    food = spoken_food(draft["food_instruction"], lang)
+    regimen = (
+        f"{draft['name']}, {strength}. {dose} {'tablet' if draft['dose'] == 1 else 'tablets'} daily at {times}, {food}."
+        if lang == "en" else f"{draft['name']}, {strength}। रोज़ {times}, {dose} गोली, {food}।"
+    )
+    if parsed.intent == "confirm_yes" and "bhej" not in normalize_intent(payload.transcript):
+        if not previous.get("_token") or not re.fullmatch(r"[0-9a-f]{32}", str(token)):
+            raise HTTPException(status_code=422, detail="A valid setup draft is required")
+        receipt = db.execute(
+            sqlite_insert(VoiceSetupReceipt).values(token=token).on_conflict_do_nothing()
+        )
+        if receipt.rowcount:
+            med = Medicine(**details.model_dump(exclude={"times"}), times_json=json.dumps(details.times), active=True)
+            db.add(med)
+            db.flush()
+            check_refill(db, med, now)
+            db.add(AuditLog(
+                event_type="medicine_added", medicine_name=med.name, status="saved",
+                words_heard=payload.transcript, reply_text=f"Confirmed & saved {med.name} {med.strength}", created_at=now,
+            ))
+            ensure_daily_schedule(db, target_date=now.date(), now=now, commit=False)
+        db.commit()
+        msg = f"Saved. {regimen}" if lang == "en" else f"दवा दर्ज हो गई। {regimen}"
+        return VoiceResponseOut(intent="medicine_saved", reply_text=msg, reply_lang=lang, spoken_text=msg)
+
+    prompt = (
+        "Check your medicine strip. Say Yes to save, or No to cancel."
+        if lang == "en" else "दवा के पत्ते से मिलाएँ। दर्ज करने के लिए हाँ कहें। रद्द करने के लिए नहीं कहें।"
+    )
+    return VoiceResponseOut(
+        intent="setup_confirm_pending" if previous else "setup_medicine", reply_text=f"{regimen} {prompt}",
+        reply_lang=lang, spoken_text=f"{regimen} {prompt}", needs_confirmation=True,
+        ask_strip_photo=True, pending_setup=draft,
+    )
+
+
 @router.post("/voice/process", response_model=VoiceResponseOut)
 def process_voice(payload: VoiceInputIn, db: Session = Depends(get_db)):
     """Process a spoken transcript through deterministic safety rules, state machine, and optional Gemini NLU."""
@@ -460,8 +534,7 @@ def process_voice(payload: VoiceInputIn, db: Session = Depends(get_db)):
     if payload.active_dose_event_id:
         active_event = due_events.filter(DoseEvent.id == payload.active_dose_event_id).first()
     else:
-        candidates = due_events.limit(2).all()
-        active_event = candidates[0] if len(candidates) == 1 else None
+        active_event = None
 
     parsed = parse_voice_utterance(
         transcript=payload.transcript,
@@ -471,11 +544,15 @@ def process_voice(payload: VoiceInputIn, db: Session = Depends(get_db)):
         has_pending_setup=payload.pending_setup is not None,
         has_pending_disambiguation=payload.pending_disambiguation is not None,
     )
-    lang = _reply_lang(profile, parsed.detected_user_lang)
+    preferred = payload.preferred_language or profile.preferred_language
+    lang = parsed.detected_user_lang if preferred == "hinglish" else preferred
+    if lang not in ("hi", "en"):
+        lang = "hi"
 
     # 1. Noise / low confidence -> NEVER guess!
     if parsed.intent == "noise_unclear":
-        msg = "Maaf kijiye, aawaz saaf nahi aayi. Kripya dobara bolein, ya neeche Le li ya Baad mein dabayein."
+        msg = ("Your words were unclear. Please speak again or type your request." if lang == "en"
+               else "माफ़ कीजिए, आपकी बात स्पष्ट नहीं हुई। कृपया दोबारा बोलें या लिखें।")
         db.add(
             AuditLog(
                 event_type="voice_query",
@@ -489,7 +566,7 @@ def process_voice(payload: VoiceInputIn, db: Session = Depends(get_db)):
         return VoiceResponseOut(
             intent="noise_unclear",
             reply_text=msg,
-            reply_lang="hi",
+            reply_lang=lang,
             spoken_text=msg,
             needs_repeat=True,
             show_noise_buttons=True,
@@ -502,9 +579,9 @@ def process_voice(payload: VoiceInputIn, db: Session = Depends(get_db)):
     if parsed.intent == "set_language" and parsed.target_language:
         profile.preferred_language = parsed.target_language
         msg = (
-            "Theek hai, ab main Hindi mein bolungi."
-            if parsed.target_language == "hi"
-            else "Okay, I will speak in English from now on."
+            "अब जवाब हिन्दी में मिलेंगे।" if parsed.target_language == "hi"
+            else "Replies will be in Indian English." if parsed.target_language == "en"
+            else "हिंग्लिश चुनी गई है। आप हिन्दी और अंग्रेज़ी मिलाकर बोल सकते हैं।"
         )
         db.add(
             AuditLog(
@@ -519,17 +596,19 @@ def process_voice(payload: VoiceInputIn, db: Session = Depends(get_db)):
         return VoiceResponseOut(
             intent="set_language",
             reply_text=msg,
-            reply_lang=parsed.target_language,
+            reply_lang="en" if parsed.target_language == "en" else "hi",
             spoken_text=msg,
             updated_language=parsed.target_language,
+            pending_setup=payload.pending_setup,
+            pending_disambiguation=payload.pending_disambiguation,
         )
 
     # 3. Medical advice guardrail
     if parsed.intent == "medical_advice":
         msg = (
-            "Only a doctor can tell you that. Should I message your son?"
+            "Please ask your doctor or pharmacist about that medicine question. Should I prepare a message for your family?"
             if lang == "en"
-            else "Yeh sirf aapke doctor hi bata sakte hain. Kya main aapke bete ko message bhej doon?"
+            else "दवा या खुराक बदलने से पहले अपने डॉक्टर या फ़ार्मासिस्ट से पूछें। क्या परिवार के लिए एक संदेश का मसौदा तैयार करें?"
         )
         db.add(
             AuditLog(
@@ -548,6 +627,8 @@ def process_voice(payload: VoiceInputIn, db: Session = Depends(get_db)):
             spoken_text=msg,
             offer_message_son=True,
             pending_disambiguation={"type": "offer_message_son", "question": payload.transcript},
+            pending_setup=payload.pending_setup,
+            active_dose_event=_to_dose_out(active_event) if active_event else None,
         )
 
     # 4. Pending disambiguation / escalation confirmation
@@ -562,25 +643,25 @@ def process_voice(payload: VoiceInputIn, db: Session = Depends(get_db)):
                 msg = (
                     "I saved a message in the Family Outbox for you to share."
                     if lang == "en"
-                    else "Family Outbox mein message save hai. Aap ise share kar sakte hain."
+                    else "संदेश का मसौदा परिवार की सूची में है। आप उसे खोलकर भेज सकते हैं।"
                 )
                 return VoiceResponseOut(intent="family_messaged", reply_text=msg, reply_lang=lang, spoken_text=msg)
             if parsed.intent == "confirm_no":
-                msg = "Okay, not sending a message." if lang == "en" else "Theek hai, message nahi bhej rahi hoon."
+                msg = "Okay, not sending a message." if lang == "en" else "ठीक है। संदेश का मसौदा नहीं बनाया गया।"
                 return VoiceResponseOut(intent="cancelled", reply_text=msg, reply_lang=lang, spoken_text=msg)
 
         if dtype == "medicine_choice":
             if parsed.intent == "confirm_no":
-                msg = "Okay, cancelled." if lang == "en" else "Theek hai, radd kar diya."
+                msg = "Okay, cancelled." if lang == "en" else "ठीक है। रद्द कर दिया गया।"
                 return VoiceResponseOut(intent="cancelled", reply_text=msg, reply_lang=lang, spoken_text=msg)
             candidates = [m for m in saved_meds if m.name in pending_d.get("candidates", [])]
             chosen = None
             if len(candidates) == 1 and parsed.intent == "confirm_yes":
                 chosen = candidates[0]
             else:
-                m_res = match_saved_medicine(payload.transcript, candidates or saved_meds)
-                if m_res.status == "matched":
-                    chosen = m_res.medicine
+                named = [m for m in candidates if normalize_reply(m.name) == normalize_reply(payload.transcript)]
+                if len(named) == 1:
+                    chosen = named[0]
             if chosen is not None:
                 action = pending_d.get("action", "dose_taken")
                 if action == "refill_stock":
@@ -592,80 +673,77 @@ def process_voice(payload: VoiceInputIn, db: Session = Depends(get_db)):
                     msg = (
                         f"Updated {chosen.name} to {cnt} tablets (~{days_left} days)."
                         if lang == "en"
-                        else f"{chosen.name} mein {cnt} goli save kar li hain (lagbhag {days_left} din)."
+                        else f"{chosen.name} की {spoken_number(cnt, lang)} गोली दर्ज हैं। लगभग {spoken_number(days_left, lang)} दिन की दवा बची है।"
                     )
                     if low_stock:
                         msg += (
-                            " Stock is below 5 days, so I reminded your family."
+                            " Stock is below 5 days. I saved a refill draft in the Family Outbox."
                             if lang == "en"
-                            else " Yeh 5 din se kam hai, isliye bete ko refill message bhej diya hai."
+                            else " पाँच दिन से कम की दवा बची है। परिवार के लिए मसौदा तैयार है।"
                         )
                     return VoiceResponseOut(intent="refill_stock", reply_text=msg, reply_lang=lang, spoken_text=msg)
-                # Execute dose action on chosen medicine
                 return _execute_dose_action_for_medicine(
                     db, chosen, action, now, payload.transcript, payload.confidence, lang
                 )
-
-    # 5. Pending medicine setup confirmation (Step 1: nothing saved without clear yes!)
-    if payload.pending_setup:
-        draft = dict(payload.pending_setup)
-        if parsed.intent == "confirm_yes":
-            try:
-                details = MedicineIn.model_validate(draft)
-            except ValidationError as exc:
-                raise HTTPException(status_code=422, detail="Medicine setup draft is incomplete or invalid") from exc
-            med = Medicine(**details.model_dump(exclude={"times"}), times_json=json.dumps(details.times), active=True)
-            db.add(med)
-            db.flush()
-            check_refill(db, med, now)
-            db.add(
-                AuditLog(
-                    event_type="medicine_added",
-                    medicine_name=med.name,
-                    status="saved",
-                    words_heard=payload.transcript,
-                    reply_text=f"Confirmed & saved {med.name} {med.strength}",
-                    created_at=now,
+            if candidates:
+                names = [m.name for m in candidates]
+                msg = (
+                    f"Please select {' or '.join(names)}, or say No to cancel."
+                    if lang == "en" else f"{' ya '.join(names)} chunein. Radd karne ke liye Nahi bolein."
                 )
-            )
-            db.commit()
-            ensure_daily_schedule(db, target_date=now.date(), now=now)
-            msg = (
-                f"Saved {med.name} {med.strength}, {med.dose} {med.dose_unit} at {', '.join(parse_times(med.times_json))}."
-                if lang == "en"
-                else f"Bahut achha, {med.name} {med.strength} save ho gayi hai."
-            )
-            return VoiceResponseOut(intent="medicine_saved", reply_text=msg, reply_lang=lang, spoken_text=msg)
+                return VoiceResponseOut(
+                    intent="disambiguate_medicine", reply_text=msg, reply_lang=lang, spoken_text=msg,
+                    candidates=names, pending_disambiguation=pending_d,
+                )
 
-        if parsed.intent == "confirm_no":
-            msg = (
-                "Okay, not saved. Please tell me the medicine name, dose, and time again."
-                if lang == "en"
-                else "Theek hai, save nahi kiya. Kripya dawai ka naam, matra aur samay dobara bolein."
-            )
-            return VoiceResponseOut(intent="setup_cancelled", reply_text=msg, reply_lang=lang, spoken_text=msg)
+    if payload.pending_setup or parsed.intent in {"setup_medicine", "setup_incomplete"}:
+        return _setup_reply(db, payload, parsed, now, lang)
 
-        # If user spoke corrections instead of yes/no, keep waiting for clear yes
-        times_str = _format_times_hi(draft.get("times", ["08:00"]))
-        msg = (
-            f"Please say Haan to save {draft['name']} {draft.get('strength','')}, {draft.get('dose',1)} goli, {times_str}, ya Nahi to cancel."
+    # Read-only questions use live inventory and scheduled dose data.
+    if parsed.intent == "query_next_dose":
+        ensure_daily_schedule(db, target_date=now.date(), now=now)
+        events = db.query(DoseEvent).filter(
+            DoseEvent.dose_date == today_str, DoseEvent.status.in_(["pending", "due", "snoozed"])
+        ).all()
+        options = [
+            (ev.next_reminder_at if ev.status == "snoozed" and ev.next_reminder_at else ev.scheduled_at,
+             ev.medicine_name, ev.medicine.strength if ev.medicine else "")
+            for ev in events
+        ]
+        tomorrow = now.date() + timedelta(days=1)
+        options.extend(
+            (datetime.fromisoformat(f"{tomorrow.isoformat()}T{time}"), med.name, med.strength)
+            for med in saved_meds for time in parse_times(med.times_json)
         )
-        return VoiceResponseOut(
-            intent="setup_confirm_pending",
-            reply_text=msg,
-            reply_lang="hi",
-            spoken_text=msg,
-            needs_confirmation=True,
-            ask_strip_photo=True,
-            pending_setup=draft,
-        )
+        if options:
+            at, name, strength = min(options)
+            when = spoken_time(at.strftime("%H:%M"), lang)
+            if at.date() > now.date():
+                when = ("Tomorrow " if lang == "en" else "कल ") + when
+            ans = f"Next: {name} {strength} at {when}." if lang == "en" else f"अगली दवा {name} {strength}, {when}।"
+        else:
+            ans = "There are no scheduled medicines." if lang == "en" else "अभी कोई दवा तय नहीं है."
+        return VoiceResponseOut(intent=parsed.intent, reply_text=ans, reply_lang=lang, spoken_text=ans)
+
+    if parsed.intent == "query_stock":
+        match = match_saved_medicine(normalize_intent(payload.transcript), saved_meds)
+        if match.status == "matched" and match.medicine and match.score >= 0.90:
+            med = match.medicine
+            ans = (
+                f"{med.name} has {spoken_number(med.stock_count, lang)} tablets left."
+                if lang == "en" else f"{med.name} की {spoken_number(med.stock_count, lang)} गोली बची हैं।"
+            )
+        else:
+            ans = "Which saved medicine do you mean?" if lang == "en" else "आप किस दर्ज दवा की बची गोलियाँ जानना चाहते हैं?"
+        return VoiceResponseOut(intent=parsed.intent, reply_text=ans, reply_lang=lang, spoken_text=ans)
 
     # 6. Questions (Step 4)
-    if parsed.intent == "query_today_due":
-        ans = answer_today_due(db, now, lang)
+    if parsed.intent in {"query_today_due", "query_today_schedule"}:
+        ensure_daily_schedule(db, target_date=now.date(), now=now)
+        ans = answer_today_due(db, now, lang, remaining=parsed.intent == "query_today_due")
         db.add(AuditLog(event_type="voice_query", status="query_today_due", words_heard=payload.transcript, reply_text=ans, created_at=now))
         db.commit()
-        return VoiceResponseOut(intent="query_today_due", reply_text=ans, reply_lang=lang, spoken_text=ans)
+        return VoiceResponseOut(intent=parsed.intent, reply_text=ans, reply_lang=lang, spoken_text=ans)
 
     if parsed.intent == "query_finishing_soon":
         ans = answer_finishing_soon(db, lang)
@@ -681,37 +759,33 @@ def process_voice(payload: VoiceInputIn, db: Session = Depends(get_db)):
 
     # 7. Refill stock update (Step 5)
     if parsed.intent == "refill_stock" and parsed.stock_count is not None:
-        m_res = match_saved_medicine(parsed.medicine_query, saved_meds)
+        m_res = match_saved_medicine(normalize_intent(parsed.medicine_query), saved_meds)
         if m_res.status == "not_found":
-            if len(saved_meds) == 1:
-                m_res.status = "matched"
-                m_res.medicine = saved_meds[0]
-            else:
-                names = ", ".join(m.name for m in saved_meds)
-                msg = (
-                    f"Which medicine has {parsed.stock_count} tablets left? Your saved medicines are: {names}."
-                    if lang == "en"
-                    else f"Kis dawai mein {parsed.stock_count} goli bachi hain? Aapki dawaiyan hain: {names}."
-                )
-                return VoiceResponseOut(
-                    intent="disambiguate_medicine",
-                    reply_text=msg,
-                    reply_lang=lang,
-                    spoken_text=msg,
-                    candidates=saved_names,
-                    pending_disambiguation={
-                        "type": "medicine_choice",
-                        "action": "refill_stock",
-                        "stock_count": parsed.stock_count,
-                        "candidates": saved_names,
-                    },
-                )
-        if m_res.status == "ambiguous":
+            names = ", ".join(m.name for m in saved_meds)
+            msg = (
+                f"Which medicine has {parsed.stock_count} tablets left? Your saved medicines are: {names}."
+                if lang == "en"
+                else f"किस दवा की {spoken_number(parsed.stock_count, lang)} गोली बची हैं? दर्ज दवाएँ: {names}।"
+            )
+            return VoiceResponseOut(
+                intent="disambiguate_medicine",
+                reply_text=msg,
+                reply_lang=lang,
+                spoken_text=msg,
+                candidates=saved_names,
+                pending_disambiguation={
+                    "type": "medicine_choice",
+                    "action": "refill_stock",
+                    "stock_count": parsed.stock_count,
+                    "candidates": saved_names,
+                },
+            )
+        if m_res.status == "ambiguous" or (m_res.status == "matched" and m_res.score < 0.90):
             c_names = [c.name for c in m_res.candidates]
             msg = (
                 f"Did you mean {' or '.join(c_names)}?"
                 if lang == "en"
-                else f"Kya aap {' ya '.join(c_names)} bol rahe hain?"
+                else f"क्या आपका मतलब {' या '.join(c_names)} है?"
             )
             return VoiceResponseOut(
                 intent="disambiguate_medicine",
@@ -745,21 +819,39 @@ def process_voice(payload: VoiceInputIn, db: Session = Depends(get_db)):
         msg = (
             f"{med.name} has {parsed.stock_count} tablets left, about {days_left} days."
             if lang == "en"
-            else f"{med.name} mein {parsed.stock_count} goli note kar li hain, lagbhag {days_left} din chalegi."
+            else f"{med.name} की {spoken_number(parsed.stock_count, lang)} गोली दर्ज हैं। लगभग {spoken_number(days_left, lang)} दिन की दवा बची है।"
         )
         if low_stock:
             msg += (
                 " That is below 5 days, so I created a refill reminder for your family."
                 if lang == "en"
-                else " Yeh 5 din se kam hai, isliye parivar ko refill reminder bhej diya hai."
+                else " Yeh 5 din se kam hai. Family Outbox mein refill draft save hai."
             )
         return VoiceResponseOut(intent="refill_stock", reply_text=msg, reply_lang=lang, spoken_text=msg)
 
     # 8. Dose confirmation (taken / snooze / skip)
     if parsed.intent in ("dose_taken", "dose_snooze", "dose_skip"):
-        # Check if user explicitly named a medicine in their sentence
-        m_res = match_saved_medicine(parsed.medicine_query, saved_meds)
-        if m_res.status == "ambiguous":
+        query = normalize_intent(parsed.medicine_query)
+        match = match_saved_medicine(query, saved_meds)
+        if payload.active_dose_event_id is not None or parsed.unnamed_dose:
+            if active_event and (
+                parsed.unnamed_dose or
+                (match.status == "matched" and match.score >= 0.90 and match.medicine.id == active_event.medicine_id)
+            ):
+                return _execute_dose_action_on_event(
+                    db, active_event, parsed.intent, now, payload.transcript, payload.confidence, lang
+                )
+            msg = (
+                "Please choose the exact dose in Today, or use the buttons on its reminder."
+                if lang == "en" else "कृपया आज की सूची में सही खुराक चुनें या उसके रिमाइंडर के बटन दबाएँ।"
+            )
+            return VoiceResponseOut(
+                intent="medicine_not_found", reply_text=msg, reply_lang=lang, spoken_text=msg,
+                show_noise_buttons=active_event is not None,
+                active_dose_event=_to_dose_out(active_event) if active_event else None,
+            )
+        m_res = match
+        if m_res.status == "ambiguous" or (m_res.status == "matched" and m_res.score < 0.90):
             c_names = [c.name for c in m_res.candidates]
             msg = (
                 f"Did you mean {' or '.join(c_names)}?"
@@ -782,88 +874,20 @@ def process_voice(payload: VoiceInputIn, db: Session = Depends(get_db)):
             return _execute_dose_action_for_medicine(
                 db, m_res.medicine, parsed.intent, now, payload.transcript, payload.confidence, lang
             )
-        # A short reply may target the open reminder. Never substitute it for an unknown name.
-        if active_event is not None and normalize_reply(payload.transcript) in DOSE_REPLIES[parsed.intent]:
-            return _execute_dose_action_on_event(
-                db, active_event, parsed.intent, now, payload.transcript, payload.confidence, lang
-            )
         msg = (
             "I could not find that medicine on your saved list. Which medicine do you mean?"
             if lang == "en"
-            else "Yeh dawai aapki saved list mein nahi mili. Kripya dawai ka sahi naam bolein."
+            else "यह दवा आपकी सूची में नहीं मिली। कृपया पत्ते पर लिखा नाम बोलें।"
         )
         return VoiceResponseOut(intent="medicine_not_found", reply_text=msg, reply_lang=lang, spoken_text=msg)
 
-    # 9. Setup new medicine (Step 1) -> never infer missing regimen details.
-    if parsed.intent == "setup_incomplete":
-        missing = parsed.missing_setup_fields
-        if parsed.medicine_query:
-            msg = (
-                f"I heard {parsed.medicine_query}, but still need its {', '.join(missing)}. "
-                "Please repeat the medicine name, strength, number of tablets per dose, exact time, "
-                "and whether to take it before or after food. Nothing has been saved."
-                if lang == "en"
-                else f"Maine {parsed.medicine_query} suna, lekin {', '.join(missing)} ki jaankari chahiye. "
-                "Dawai ka naam, strength, har baar kitni goli, exact samay aur khane se pehle ya baad batayein. "
-                "Abhi kuch save nahi hua hai."
-            )
-        else:
-            msg = (
-                "I could not verify every medicine detail from the transcript. Please clearly say the name, "
-                "strength, dose, exact time, and food instruction. Nothing has been saved."
-                if lang == "en"
-                else "Dawai ki sabhi jaankari saaf nahi mili. Naam, strength, dose, exact samay aur khane ka nirdesh batayein. "
-                "Abhi kuch save nahi hua hai."
-            )
-        return VoiceResponseOut(
-            intent="setup_incomplete",
-            reply_text=msg,
-            reply_lang=lang,
-            spoken_text=msg,
-            extra={"missing_fields": missing},
-        )
-
-    # 10. Complete setup requires a clear yes and requests a strip photo.
-    if parsed.intent == "setup_medicine" and parsed.medicine_query:
-        draft = {
-            "name": parsed.medicine_query,
-            "strength": parsed.strength,
-            "dose": parsed.dose,
-            "dose_unit": "tablet",
-            "times": parsed.times,
-            "food_instruction": parsed.food_instruction,
-            "stock_count": 15,
-        }
-        times_hi = _format_times_hi(draft["times"])
-        food_hi = _format_food_hi(draft["food_instruction"])
-        strength_part = f" {draft['strength']}" if draft["strength"] else ""
-        if lang == "en":
-            msg = (
-                f"I heard: {draft['dose']} tablet {draft['name']}{strength_part}, daily at {', '.join(draft['times'])}, "
-                f"{draft['food_instruction']}. Check the name against your medicine strip. "
-                "Is this correct? Say Yes to save or No to cancel."
-            )
-        else:
-            msg = (
-                f"Maine suna: {draft['dose']} goli {draft['name']}{strength_part}, roz {times_hi}, {food_hi}. "
-                "Patte par dawai ka naam mila lein. Kya yeh sahi hai? Haan ya Nahi bolein."
-            )
-        return VoiceResponseOut(
-            intent="setup_medicine",
-            reply_text=msg,
-            reply_lang=lang,
-            spoken_text=msg,
-            needs_confirmation=True,
-            ask_strip_photo=True,
-            pending_setup=draft,
-        )
-
-    # Fallback: never guess when unclear
-    msg = (
-        "Sorry, I did not understand clearly. Please repeat, or tap Le li or Baad mein below."
-        if lang == "en"
-        else "Maaf kijiye, main samajh nahi paayi. Kripya dobara bolein, ya neeche button dabayein."
-    )
+    # Recognition succeeded, but the transcript did not identify a safe action.
+    if active_event:
+        msg = ("Did you take this dose, or should I remind you later? You can also use the buttons."
+               if lang == "en" else "क्या आपने यह खुराक ली, या बाद में याद दिलाएँ? आप नीचे दिए बटन भी दबा सकते हैं।")
+    else:
+        msg = ("I heard you, but couldn’t match the request. Try asking about today’s medicines or choose an example."
+               if lang == "en" else "आपकी बात सुन ली गई, लेकिन अनुरोध पहचान में नहीं आया। आज की दवाओं के बारे में पूछें या कोई उदाहरण चुनें।")
     return VoiceResponseOut(
         intent="unknown",
         reply_text=msg,
@@ -886,7 +910,7 @@ def _execute_dose_action_for_medicine(
 ) -> VoiceResponseOut:
     today_str = now.date().isoformat()
     ensure_daily_schedule(db, target_date=now.date(), now=now)
-    event = (
+    events = (
         db.query(DoseEvent)
         .filter(
             DoseEvent.medicine_id == medicine.id,
@@ -894,16 +918,20 @@ def _execute_dose_action_for_medicine(
             DoseEvent.status.in_(["due", "snoozed"]),
         )
         .order_by(DoseEvent.scheduled_at.asc())
-        .first()
+        .limit(2).all()
     )
-    if event is None:
+    if len(events) > 1:
+        msg = ("There is more than one dose. Choose the exact dose in Today." if lang == "en"
+               else "एक से अधिक खुराक बाकी हैं। कृपया आज की सूची में सही खुराक चुनें।")
+        return VoiceResponseOut(intent="ambiguous_dose", reply_text=msg, reply_lang=lang, spoken_text=msg)
+    if not events:
         msg = (
             f"{medicine.name} has no pending dose right now."
             if lang == "en"
-            else f"{medicine.name} ki aaj ki dawai pehle hi note ho chuki hai."
+            else f"{medicine.name} की अभी कोई खुराक बाकी नहीं है।"
         )
         return VoiceResponseOut(intent="already_done", reply_text=msg, reply_lang=lang, spoken_text=msg)
-    return _execute_dose_action_on_event(db, event, action, now, transcript, confidence, lang)
+    return _execute_dose_action_on_event(db, events[0], action, now, transcript, confidence, lang)
 
 
 def _execute_dose_action_on_event(
@@ -919,16 +947,19 @@ def _execute_dose_action_on_event(
         ev, days_left, low_stock = mark_dose_taken(
             db, event, now=now, words_heard=transcript, confidence=confidence
         )
+        if ev.status != "taken":
+            msg = "This reminder is no longer active." if lang == "en" else "यह रिमाइंडर अब सक्रिय नहीं है।"
+            return VoiceResponseOut(intent="already_done", reply_text=msg, reply_lang=lang, spoken_text=msg)
         msg = (
             f"Well done, {ev.medicine_name} noted."
             if lang == "en"
-            else f"Bahut achha, {ev.medicine_name} note kar liya."
+            else f"{ev.medicine_name} की खुराक ली गई के रूप में दर्ज है।"
         )
         if low_stock:
             msg += (
-                f" Only {days_left} days left, family notified for refill."
+                f" Only {days_left} days left, a refill draft is ready in the Family Outbox."
                 if lang == "en"
-                else f" Sirf {days_left} din ki goli bachi hai, parivar ko refill ke liye bata diya hai."
+                else f" लगभग {spoken_number(days_left, lang)} दिन की दवा बची है। परिवार के लिए मसौदा तैयार है।"
             )
         return VoiceResponseOut(
             intent="dose_taken",
@@ -938,11 +969,12 @@ def _execute_dose_action_on_event(
             active_dose_event=_to_dose_out(ev),
         )
     if action == "dose_snooze":
-        ev, _ = snooze_dose(db, event, now=now, words_heard=transcript, confidence=confidence)
+        ev, max_reached = snooze_dose(db, event, now=now, words_heard=transcript, confidence=confidence)
         msg = (
-            "Okay, I will remind you again in 15 minutes."
-            if lang == "en"
-            else "Theek hai, 15 minute baad phir yaad dilaungi."
+            "The last reminder is postponed. If still unconfirmed in one hour, a family draft will be prepared."
+            if max_reached and lang == "en" else "आखिरी रिमाइंडर टाल दिया गया है। एक घंटे में पुष्टि न होने पर परिवार के लिए मसौदा बनेगा।"
+            if max_reached else "Okay. The next reminder is in fifteen minutes."
+            if lang == "en" else "ठीक है। अगला रिमाइंडर पंद्रह मिनट में होगा।"
         )
         return VoiceResponseOut(
             intent="dose_snooze",
@@ -953,9 +985,9 @@ def _execute_dose_action_on_event(
         )
     ev = skip_dose(db, event, now=now, words_heard=transcript, confidence=confidence)
     msg = (
-        f"Recorded {ev.medicine_name} as skipped. Is there any problem? Should I message your son?"
+        f"Recorded {ev.medicine_name} as skipped. Is there any problem? Should I prepare a message for your family?"
         if lang == "en"
-        else f"{ev.medicine_name} skip note kar liya. Kya koi pareshani hai? Kya main aapke bete ko message bhejun?"
+        else f"{ev.medicine_name} की खुराक छोड़ी गई के रूप में दर्ज है। क्या परिवार के लिए संदेश का मसौदा तैयार करें?"
     )
     return VoiceResponseOut(
         intent="dose_skip",
